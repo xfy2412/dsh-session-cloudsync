@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { sanitizePluginSnapshots, snapshotsFromBundles } from '../src/plugin-versions.ts'
+import { sanitizePluginSnapshots, selectPluginVersionPeers, snapshotsFromBundles } from '../src/plugin-versions.ts'
 
 test('bundle 快照只收已安装、可读版本的 bundle，排除当前插件并排序', () => {
   const snapshots = snapshotsFromBundles([
@@ -14,6 +14,26 @@ test('bundle 快照只收已安装、可读版本的 bundle，排除当前插件
     { name: 'a-plugin', version: '1.0.0', source: 'a-plugin@^1', enabled: false },
     { name: 'z-plugin', version: '2.0.0', source: 'z-plugin@2.0.0', enabled: true },
   ])
+})
+
+test('设备列表按 /v2/peers 过滤 Vault 档案，已吊销设备不进入矩阵', () => {
+  const vault = [
+    { deviceId: 'a', name: 'old-a', plugins: [{ name: 'x', version: '1.0.0', enabled: true }] },
+    { deviceId: 'b', name: 'old-b', plugins: [] },
+    { deviceId: 'deleted', name: 'TEST', plugins: [{ name: 'y', version: '1.0.0', enabled: true }] },
+  ]
+  const selected = selectPluginVersionPeers(vault, [
+    { deviceId: 'a', label: 'A' },
+    { deviceId: 'b', label: 'B' },
+    { deviceId: 'c', label: 'C' },
+  ])
+  assert.deepEqual(selected.peers.map((item) => [item.deviceId, item.name]), [['a', 'A']])
+  assert.equal(selected.emptyPeers, 2)
+  assert.deepEqual(selected.emptyPeerNames, ['B', 'C'])
+
+  const fallback = selectPluginVersionPeers(vault, undefined)
+  assert.deepEqual(fallback.peers.map((item) => item.deviceId), ['a', 'deleted'])
+  assert.equal(fallback.emptyPeers, 1)
 })
 
 test('本机图标进入 UI 视图，Vault 快照校验会丢掉图标', () => {

@@ -2328,6 +2328,60 @@ function recordOf(value: unknown): Record<string, unknown> | undefined {
  * @param token - 设备 token。
  * @returns 可用的 peer 设备。
  */
+function parsePeerDevices(body: unknown): readonly PeerDevice[] {
+  const items = recordOf(body)?.['value']
+  if (!Array.isArray(items)) return []
+  return items.flatMap((item) => {
+    const record = recordOf(item)
+    if (record === undefined) return []
+    const deviceId = record['deviceId']
+    const label = record['label']
+    if (typeof deviceId !== 'string' || typeof label !== 'string') return []
+    const color = typeof record['color'] === 'string' && record['color'] !== '' ? record['color'] : undefined
+    const lastSeenAt = Number.isSafeInteger(record['lastSeenAt'])
+      ? record['lastSeenAt'] as number
+      : undefined
+    return [{
+      deviceId,
+      label,
+      ...color === undefined ? {} : { color },
+      ...lastSeenAt === undefined ? {} : { lastSeenAt },
+    }]
+  })
+}
+
+/**
+ * 读取设备列表；能力缺失或请求失败时返回 undefined，让调用方回退。
+ * @param input - 服务端地址、token 与请求超时。
+ * @returns 设备列表，或 undefined。
+ */
+export async function readPeerDevices(input: {
+  readonly serverUrl: string
+  readonly token: string
+  readonly requestTimeoutMs?: number
+  readonly fetch?: typeof fetch
+}): Promise<readonly PeerDevice[] | undefined> {
+  const base = normalizeBase(input.serverUrl)
+  if (base === '' || input.token.trim() === '') return undefined
+  const fetchImpl = withRequestTimeout(input.fetch ?? fetch, input.requestTimeoutMs)
+  try {
+    const capabilities = await healthCapabilities(fetchImpl, base, input.token)
+    if (!capabilities.includes(PLUGIN_SYNC_CAPABILITY)) return undefined
+    const response = await requestJson(fetchImpl, base, '/v2/peers', input.token)
+    if (response.status !== 200) return undefined
+    return parsePeerDevices(response.body)
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 连接探测里的 peers 读取；失败返回空数组，不影响探测结果。
+ * @param fetchImpl - 带超时的 fetch。
+ * @param base - 规范化后的服务端基地址。
+ * @param token - 设备 token。
+ * @returns 可用的 peer 设备。
+ */
 async function probePeerDevices(
   fetchImpl: typeof fetch,
   base: string,
@@ -2336,25 +2390,7 @@ async function probePeerDevices(
   try {
     const response = await requestJson(fetchImpl, base, '/v2/peers', token)
     if (response.status !== 200) return []
-    const items = recordOf(response.body)?.['value']
-    if (!Array.isArray(items)) return []
-    return items.flatMap((item) => {
-      const record = recordOf(item)
-      if (record === undefined) return []
-      const deviceId = record['deviceId']
-      const label = record['label']
-      if (typeof deviceId !== 'string' || typeof label !== 'string') return []
-      const color = typeof record['color'] === 'string' && record['color'] !== '' ? record['color'] : undefined
-      const lastSeenAt = Number.isSafeInteger(record['lastSeenAt'])
-        ? record['lastSeenAt'] as number
-        : undefined
-      return [{
-        deviceId,
-        label,
-        ...color === undefined ? {} : { color },
-        ...lastSeenAt === undefined ? {} : { lastSeenAt },
-      }]
-    })
+    return parsePeerDevices(response.body)
   } catch {
     return []
   }

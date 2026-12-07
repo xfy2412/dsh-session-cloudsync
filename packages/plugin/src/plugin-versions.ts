@@ -39,6 +39,8 @@ export interface PluginVersionsSnapshot {
   }[]
   /** 没有插件记录的设备档案数；不渲染成空列，只在表头提示。 */
   readonly emptyPeers: number
+  /** 空设备名称；服务端设备列表可用时才提供。 */
+  readonly emptyPeerNames?: readonly string[]
   /** plugin name → registry 上 `latest` 的版本；查不到时省略。 */
   readonly registry: Readonly<Record<string, string>>
   /** plugin name → registry latest 的图标 data URL；查不到时省略。 */
@@ -134,6 +136,45 @@ export function snapshotsFromBundles(
     if (result.length >= MAX_PLUGIN_SNAPSHOTS) break
   }
   return result.sort((left, right) => left.name.localeCompare(right.name))
+}
+
+/**
+ * 合并 Vault 设备档案与服务端在线设备列表。
+ *
+ * 服务端设备列表存在时，它是权威的存活集合：不在列表中的档案（例如已吊销
+ * 设备）不进入矩阵；列表中的设备没有插件快照时只计入空设备提示。
+ *
+ * @param vault - Vault 里的 device/profile 快照。
+ * @param active - `/v2/peers` 返回的在线设备；能力不可用时为 undefined。
+ * @returns 矩阵 peers、空设备数与空设备名称。
+ */
+export function selectPluginVersionPeers(
+  vault: readonly { readonly deviceId: string; readonly name: string; readonly plugins: readonly PluginVersionSnapshot[] }[],
+  active: readonly { readonly deviceId: string; readonly label: string }[] | undefined,
+): {
+  readonly peers: readonly { readonly deviceId: string; readonly name: string; readonly plugins: readonly PluginVersionSnapshot[] }[]
+  readonly emptyPeers: number
+  readonly emptyPeerNames: readonly string[]
+} {
+  if (active === undefined) {
+    const peers = vault.filter((device) => device.plugins.length > 0)
+    return { peers, emptyPeers: vault.length - peers.length, emptyPeerNames: [] }
+  }
+  const byId = new Map(vault.map((device) => [device.deviceId, device]))
+  const peers: Array<{ readonly deviceId: string; readonly name: string; readonly plugins: readonly PluginVersionSnapshot[] }> = []
+  const emptyPeerNames: string[] = []
+  const seen = new Set<string>()
+  for (const device of active) {
+    if (seen.has(device.deviceId)) continue
+    seen.add(device.deviceId)
+    const profile = byId.get(device.deviceId)
+    if (profile !== undefined && profile.plugins.length > 0) {
+      peers.push({ ...profile, name: device.label.trim() === '' ? profile.name : device.label })
+    } else {
+      emptyPeerNames.push(device.label.trim() === '' ? (profile?.name ?? device.deviceId) : device.label)
+    }
+  }
+  return { peers, emptyPeers: emptyPeerNames.length, emptyPeerNames }
 }
 
 /**

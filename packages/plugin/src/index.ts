@@ -29,6 +29,7 @@ import {
   pushSessionTask,
   readRemoteSessionMeta,
   probeServer,
+  readPeerDevices,
   repairSessionAttachments,
   sessionAttachmentStatus,
   verifyPassphrase as verifyRemotePassphrase,
@@ -43,6 +44,7 @@ import {
   type PassphraseCheck,
   type PullState,
   type RemoteSessionMeta,
+  type PeerDevice,
   type ServerProbeResult,
   type WriteHandleLike,
   type SyncLogger,
@@ -66,6 +68,7 @@ import {
   type PluginVersionSnapshot,
   type PluginVersionView,
   type PluginVersionsSnapshot,
+  selectPluginVersionPeers,
 } from './plugin-versions.ts'
 import { workspaceKeyOf as deriveWorkspaceKey } from '../../shared/src/vault.ts'
 import {
@@ -635,6 +638,27 @@ export function apply(ctx: Context, config: Config): void {
   let workspacePaths: Record<string, string> = {}
   /** Vault 里其他设备的最新 device/profile。 */
   let peerDevices: readonly PeerDeviceProfile[] = []
+  /** `/v2/peers` 的短缓存；设备列表变化不频繁，避免每次刷新面板都请求。 */
+  let activePeersCache: {
+    readonly identity: string
+    readonly at: number
+    readonly value: readonly PeerDevice[] | undefined
+  } | undefined
+  const activePeersForVersions = async (): Promise<readonly PeerDevice[] | undefined> => {
+    const identity = `${serverUrl}\u0000${engineConfig.token}`
+    if (activePeersCache !== undefined
+      && activePeersCache.identity === identity
+      && Date.now() - activePeersCache.at < 10_000) {
+      return activePeersCache.value
+    }
+    const value = await readPeerDevices({
+      serverUrl,
+      token: engineConfig.token,
+      ...engineConfig.requestTimeoutMs === undefined ? {} : { requestTimeoutMs: engineConfig.requestTimeoutMs },
+    })
+    activePeersCache = { identity, at: Date.now(), value }
+    return value
+  }
   /** 本机 bundle 快照缓存；匹配面板和 Vault 上行共用。 */
   let localPluginSnapshots: readonly PluginVersionView[] = []
   let localPluginSnapshotsAt = 0
@@ -2723,11 +2747,10 @@ export function apply(ctx: Context, config: Config): void {
       await refreshWorkspaceLabels()
       const identity = deviceIdentity.snapshot()
       const plugins = await localPluginSnapshot()
-      // 空 profile 快照（旧版本/测试设备）只会生成没有内容的幽灵列；
-      // 插件版本表只展示确实上报过插件的对端。
       const allPeers = peerDevices.filter((device) => device.deviceId !== identity?.deviceId)
-      const peers = allPeers.filter((device) => device.plugins.length > 0)
-      const emptyPeers = allPeers.length - peers.length
+      const selectedPeers = selectPluginVersionPeers(allPeers, await activePeersForVersions())
+      const peers = selectedPeers.peers
+      const emptyPeers = selectedPeers.emptyPeers
       const names = [
         ...plugins.map((plugin) => plugin.name),
         ...peers.flatMap((device) => device.plugins.map((plugin) => plugin.name)),
@@ -2775,6 +2798,7 @@ export function apply(ctx: Context, config: Config): void {
         },
         peers: peers.map((device) => ({ ...device, plugins: attachIcons(device.plugins) })),
         emptyPeers,
+        emptyPeerNames: selectedPeers.emptyPeerNames,
         registry,
         registryIcons,
       }
