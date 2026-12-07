@@ -1320,8 +1320,7 @@ async function fetchFrameAttachments(
   }
 
   const indexes: AttachmentIndex[] = []
-  for (let offset = 0; offset < withIndex.length; offset += MAX_BATCH_BLOBS) {
-    const group = withIndex.slice(offset, offset + MAX_BATCH_BLOBS)
+  for (const group of groupBlobDownloads(withIndex, () => 0, 8)) {
     const blobs = await downloadBlobs(fetchImpl, base, token, group.map((frame) => frame.attachmentIndexSha256!))
     for (const frame of group) {
       const sealed = blobs.get(frame.attachmentIndexSha256!)
@@ -1359,8 +1358,7 @@ async function fetchFrameAttachments(
   const small = ops.filter((op) => op.bytes + BLOB_BATCH_ENTRY_HEADER_BYTES <= MAX_BATCH_BODY_BYTES)
   const large = ops.filter((op) => op.bytes + BLOB_BATCH_ENTRY_HEADER_BYTES > MAX_BATCH_BODY_BYTES)
   const ciphertexts = new Map<string, Buffer>()
-  for (let offset = 0; offset < small.length; offset += MAX_BATCH_BLOBS) {
-    const group = small.slice(offset, offset + MAX_BATCH_BLOBS)
+  for (const group of groupBlobDownloads(small, (op) => op.bytes + ATTACHMENT_OVERHEAD_BYTES)) {
     const blobs = await downloadBlobs(fetchImpl, base, token, group.map((op) => op.blobSha256))
     for (const [sha, data] of blobs) ciphertexts.set(sha, data)
   }
@@ -2768,6 +2766,43 @@ async function downloadBlob(
 }
 
 /**
+ * 按编码后的实际字节预算切分 blob 下载组。
+ *
+ * 不能只按 64 条切：64 个较大的帧/附件会超过服务端批量响应 8 MiB 上限。
+ * 单个条目本身就超限时单独成组，由 {@link downloadBlobs} 走单 blob 接口。
+ * @param items - 待下载条目。
+ * @param bytesOf - 条目的密文字节数。
+ * @param maxItems - 单组最大条数。
+ * @returns 分组。
+ */
+function groupBlobDownloads<T>(
+  items: readonly T[],
+  bytesOf: (item: T) => number,
+  maxItems = MAX_BATCH_BLOBS,
+): T[][] {
+  const groups: T[][] = []
+  let group: T[] = []
+  let total = BLOB_BATCH_HEADER_BYTES
+  const flush = (): void => {
+    if (group.length > 0) groups.push(group)
+    group = []
+    total = BLOB_BATCH_HEADER_BYTES
+  }
+  for (const item of items) {
+    const bytes = Math.max(0, Math.trunc(bytesOf(item)))
+    if (group.length > 0
+      && (group.length >= maxItems || total + bytes + BLOB_BATCH_ENTRY_HEADER_BYTES > MAX_BATCH_BODY_BYTES)) {
+      flush()
+    }
+    group.push(item)
+    total += bytes + BLOB_BATCH_ENTRY_HEADER_BYTES
+    if (total > MAX_BATCH_BODY_BYTES) flush()
+  }
+  flush()
+  return groups
+}
+
+/**
  * 批量下载多个 blob；单条仍走单 blob 接口。
  * @param fetchImpl - fetch 实现。
  * @param base - 服务端地址。
@@ -2794,6 +2829,14 @@ async function downloadBlobs(
   })
   if (response.status !== 200) {
     const text = await response.text()
+    // 旧调用方可能没有携带大小信息；服务端明确报告总量超限时二分重试，
+    // 避免一个大会话因为 64 条分组直接下载失败。
+    if (unique.length > 1 && /批量 blob 超过上限/u.test(text)) {
+      const middle = Math.ceil(unique.length / 2)
+      const left = await downloadBlobs(fetchImpl, base, token, unique.slice(0, middle))
+      const right = await downloadBlobs(fetchImpl, base, token, unique.slice(middle))
+      return new Map([...left, ...right])
+    }
     throw new SyncHttpError(text === '' ? '批量 blob 下载失败' : text, response.status)
   }
   const entries = decodeBlobBatch(Buffer.from(await response.arrayBuffer()))
@@ -2836,8 +2879,7 @@ async function downloadSafeEvents(
   const events: SyncEvent[] = []
   const totalEvents = safe - localLast
   const selected = frames.slice(1).filter((frame) => frame.seqFrom <= safe && frame.seqTo > localLast)
-  for (let offset = 0; offset < selected.length; offset += MAX_BATCH_BLOBS) {
-    const group = selected.slice(offset, offset + MAX_BATCH_BLOBS)
+  for (const group of groupBlobDownloads(selected, (frame) => frame.bytes)) {
     const blobs = await downloadBlobs(fetchImpl, base, token, group.map((frame) => frame.blobSha256))
     for (const frame of group) {
       const sealed = blobs.get(frame.blobSha256)

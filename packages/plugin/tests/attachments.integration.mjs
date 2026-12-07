@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { test } from 'node:test'
 import { createDevice } from '../../server/src/http.ts'
 import { openDatabase } from '../../server/src/db.ts'
@@ -404,6 +404,50 @@ test('历史无索引附件在下一次真实事件帧补传，老客户端仍�
       }, sessionId)
       assert.equal(after.serverIndexed, 2)
       assert.equal(after.pendingBackfill, 0)
+    } finally {
+      await close()
+      db.close()
+    }
+  } finally {
+    temp.dispose()
+  }
+})
+
+test('大会话拉取按密文字节切分批量下载，不会超过 8 MiB 响应上限', async () => {
+  const temp = createTempHome('plugin-large-download')
+  try {
+    const db = openDatabase(temp.dataDir)
+    const device = createDevice(db, 'large-download')
+    const { base, close } = await listenServer(db, temp.dataDir)
+    try {
+      await holdLease(base, device)
+      const sessionId = 'session-large-download'
+      const header = {
+        id: sessionId, version: 4, createdAt: 1000, isSeeded: false, delegationDepth: 0, cwd: 'D:/work',
+      }
+      const events = Array.from({ length: 30 }, (_, seq) => ({
+        type: 'user/message', seq, time: 1000 + seq,
+        data: { content: [{ type: 'text', text: randomBytes(150 * 1024).toString('hex') }] },
+      }))
+      const source = fakeStore(header, events)
+      const pushed = await syncOnce({
+        persistence: source,
+        sessions,
+        config: configOf(base, device.token),
+        isTailOpen: () => false,
+      })
+      assert.equal(pushed.sessions[0].status, 'pushed')
+
+      const target = fakeStore(undefined)
+      const pulled = await pullSessionTask({
+        persistence: target,
+        sessions,
+        config: configOf(base, device.token),
+        workspacePathOf: () => 'D:/mapped',
+        attach: async () => {},
+      }, sessionId, false)
+      assert.equal(pulled.status, 'pulled')
+      assert.equal(target.sessions.get(sessionId).events.length, 30)
     } finally {
       await close()
       db.close()
