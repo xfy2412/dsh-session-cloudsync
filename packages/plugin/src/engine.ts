@@ -449,7 +449,8 @@ export interface BlockedDecision {
   readonly sessionId: string
   readonly createdAt: number
   readonly formatVersion: number
-  readonly action: 'ignore' | 'force'
+  /** 仅本地继续：不再自动提示分叉，也不参与后续同步。 */
+  readonly action: 'ignore'
   readonly message: string
   readonly at: number
 }
@@ -489,7 +490,7 @@ export interface PullState {
   readonly cwdPending?: readonly string[]
   /** 已分叉、等待人工处理的会话。 */
   readonly blocked?: readonly BlockedSessionState[]
-  /** 用户已经选择忽略或强行写入的会话；抑制重复阻塞。 */
+  /** 用户已经选择仅本地继续的会话；抑制重复阻塞。 */
   readonly blockedDecisions?: readonly BlockedDecision[]
   /** 等待映射的远端会话；映射完成后用于回填。 */
   readonly unmapped?: readonly UnmappedSessionState[]
@@ -1063,6 +1064,56 @@ export interface AttachmentStatusReport {
   readonly serverTooLarge: number
   /** 本机存在、服务器尚未登记，下一次真实推送可补传的数量。 */
   readonly pendingBackfill: number
+}
+
+/** 只读本机附件预检结果；不访问远端 manifest。 */
+export interface LocalAttachmentStatus {
+  readonly sessionId: string
+  readonly localReferenced: number
+  readonly localPresent: number
+  readonly localMissing: number
+}
+
+/**
+ * 只检查本机会话日志引用的附件是否存在。
+ *
+ * 用于切换会话时的轻量预检；不读取远端索引，也不下载附件。
+ * @param deps - 附件桥与本地持久化。
+ * @param sessionId - 会话 id。
+ * @returns 本机引用/存在/缺失数量。
+ */
+export async function localAttachmentStatus(
+  deps: {
+    readonly attachments?: AttachmentBridge
+    readonly persistence: {
+      open(id: string, access: 'read'): Promise<{
+        read(): Promise<{ readonly events: readonly SyncEvent[] }>
+        close(): Promise<void>
+      }>
+    }
+  },
+  sessionId: string,
+): Promise<LocalAttachmentStatus> {
+  const bridge = deps.attachments
+  if (bridge === undefined) throw new AttachmentSyncError('宿主没有附件服务，无法查询附件状态')
+  const handle = await deps.persistence.open(sessionId, 'read')
+  let events: readonly SyncEvent[]
+  try {
+    events = (await handle.read()).events
+  } finally {
+    await handle.close()
+  }
+  const refs = collectAttachmentRefs(events)
+  let localPresent = 0
+  for (const ref of refs) {
+    if (await bridge.exists(ref)) localPresent += 1
+  }
+  return {
+    sessionId,
+    localReferenced: refs.length,
+    localPresent,
+    localMissing: refs.length - localPresent,
+  }
 }
 
 /** 远端索引的合并结果。 */

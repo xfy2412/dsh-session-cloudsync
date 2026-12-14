@@ -64,6 +64,11 @@ export interface TaskExecutionResult {
   readonly totalBytes?: number
   readonly doneBytes?: number
   readonly error?: string
+  /** 失败分类；任务模式必须保留，否则分叉无法进入 blocked。 */
+  readonly kind?: SyncErrorKind
+  /** 会话生命周期；与 blocked 判定绑定到具体一代会话。 */
+  readonly createdAt?: number
+  readonly formatVersion?: number
 }
 
 /** 新任务模式注入。 */
@@ -344,6 +349,15 @@ export class SyncController {
     return entry !== undefined && sameLifecycle(entry, createdAt, formatVersion)
   }
 
+  /** 用户选择了“仅本地继续”的根会话；planner 必须跳过它们的闭包。 */
+  localOnlyRoots(): ReadonlySet<string> {
+    const roots = new Set<string>()
+    for (const decision of this.blockedDecisions.values()) {
+      if (decision.action === 'ignore') roots.add(decision.sessionId)
+    }
+    return roots
+  }
+
   /** 清除一个人工处理完成的阻塞项。 */
   clearBlocked(sessionId: string): void {
     const hadBlocked = this.blocked.delete(sessionId)
@@ -354,10 +368,10 @@ export class SyncController {
     }
   }
 
-  /** 用户对分叉会话选择忽略或强行写入；两者都解除 Host 写入拦截。 */
+  /** 用户对分叉会话选择仅本地继续；解除 Host 写入拦截并停止同步。 */
   resolveBlocked(
     sessionId: string,
-    action: 'ignore' | 'force',
+    action: 'ignore',
     createdAt: number,
     formatVersion: number,
   ): void {
@@ -369,7 +383,7 @@ export class SyncController {
     this.persistNow()
   }
 
-  /** 撤销忽略/强行写入，恢复 Host 侧硬阻塞。 */
+  /** 撤销仅本地继续，恢复 Host 侧硬阻塞。 */
   restoreBlocked(sessionId: string, createdAt: number, formatVersion: number): void {
     const decision = this.blockedDecisions.get(sessionId)
     if (decision === undefined || !sameLifecycle(decision, createdAt, formatVersion)) return
@@ -395,7 +409,7 @@ export class SyncController {
     formatVersion: number,
   ): void {
     if (kind !== 'diverged') return
-    // 用户已经明确选择忽略/强行写入后，不把同一代会话反复锁回去。
+    // 用户已经明确选择仅本地继续后，不把同一代会话反复锁回去。
     const decision = this.blockedDecisions.get(sessionId)
     if (decision !== undefined && sameLifecycle(decision, createdAt, formatVersion)) return
     const existing = this.blocked.get(sessionId)
@@ -692,10 +706,16 @@ export class SyncController {
               : Math.min(1, (result.doneEvents ?? 0) / result.totalEvents),
           })
           if (result.state === 'failed') {
-            errors.push({ kind: 'unknown', message: result.error ?? `会话 ${task.sessionId} 同步失败` })
+            const kind = result.kind ?? 'unknown'
+            this.blockTask(task, kind, result.error ?? `会话 ${task.sessionId} 同步失败`, result)
+            errors.push({ kind, message: result.error ?? `会话 ${task.sessionId} 同步失败` })
           }
         } catch (error: unknown) {
           const classified = classifySyncError(error)
+          this.blockTask(task, classified.kind, classified.message, {
+            ...task.createdAt === undefined ? {} : { createdAt: task.createdAt },
+            ...task.formatVersion === undefined ? {} : { formatVersion: task.formatVersion },
+          })
           errors.push({ kind: classified.kind, message: classified.message })
           const current = this.taskViews.find((item) => item.sessionId === task.sessionId) ?? task
           this.updateTask({
@@ -959,6 +979,26 @@ export class SyncController {
 
   private now(): number {
     return this.options.now?.() ?? Date.now()
+  }
+
+  /**
+   * 把任务模式的 diverged 失败提升为持久 blocked；其他错误不进入 blocked。
+   * @param task - 失败任务；携带规划时的会话生命周期。
+   * @param kind - 错误分类。
+   * @param message - 可读错误。
+   * @param result - 任务结果中的生命周期兜底。
+   */
+  private blockTask(
+    task: SyncTaskView,
+    kind: SyncErrorKind,
+    message: string,
+    result?: { readonly createdAt?: number; readonly formatVersion?: number },
+  ): void {
+    if (kind !== 'diverged') return
+    const createdAt = result?.createdAt ?? task.createdAt
+    const formatVersion = result?.formatVersion ?? task.formatVersion
+    if (createdAt === undefined || formatVersion === undefined) return
+    this.block(task.sessionId, kind, message, createdAt, formatVersion)
   }
 
   private pullState(): PullState {

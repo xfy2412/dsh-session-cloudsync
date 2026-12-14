@@ -5,7 +5,13 @@ import { createDevice } from '../../server/src/http.ts'
 import { openDatabase } from '../../server/src/db.ts'
 import { listenServer } from '../../server/tests/listen.mjs'
 import { createTempHome } from '../../../tests/helpers/tmp-home.mjs'
-import { syncOnce as syncOnceRaw, pullSessionTask, repairSessionAttachments, sessionAttachmentStatus } from '../src/engine.ts'
+import {
+  localAttachmentStatus,
+  syncOnce as syncOnceRaw,
+  pullSessionTask,
+  repairSessionAttachments,
+  sessionAttachmentStatus,
+} from '../src/engine.ts'
 
 const TEST_WORKSPACE_KEY = 'test-workspace-key-0001'
 const syncOnce = (deps) => syncOnceRaw({ workspaceKeyOf: () => TEST_WORKSPACE_KEY, ...deps })
@@ -455,4 +461,41 @@ test('大会话拉取按密文字节切分批量下载，不会超过 8 MiB 响�
   } finally {
     temp.dispose()
   }
+})
+
+test('本地附件预检只数本机文件，不请求远端', async () => {
+  const attachmentId = 'sha256:' + 'a'.repeat(64)
+  const events = [{
+    type: 'user/message',
+    seq: 0,
+    time: 1,
+    data: { content: [{ type: 'image', attachment: {
+      attachmentId,
+      mediaType: 'image/png',
+      bytes: 1,
+      width: 1,
+      height: 1,
+    } }] },
+  }]
+  const result = await localAttachmentStatus({
+    persistence: {
+      async open() {
+        return {
+          async read() { return { events } },
+          async close() {},
+        }
+      },
+    },
+    attachments: {
+      async exists() { return false },
+      async read() { return undefined },
+      async write() {},
+    },
+  }, 'local-only-session')
+  assert.deepEqual(result, {
+    sessionId: 'local-only-session',
+    localReferenced: 1,
+    localPresent: 0,
+    localMissing: 1,
+  })
 })

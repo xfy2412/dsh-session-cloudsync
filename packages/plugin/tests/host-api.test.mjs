@@ -98,6 +98,9 @@ function control(overrides = {}) {
       localReferenced: 0, localPresent: 0, localMissing: 0,
       serverIndexed: 0, serverTooLarge: 0, pendingBackfill: 0,
     })),
+    localAttachmentStatus: overrides.localAttachmentStatus ?? (async (sessionId) => ({
+      sessionId, localReferenced: 0, localPresent: 0, localMissing: 0,
+    })),
     environmentFacts: overrides.environmentFacts ?? (async () => ({
       os: { platform: 'win32', arch: 'x64', release: '10.0' },
       dsh: { version: '0.2.2', profile: 'web', sessionFormatVersion: 4 },
@@ -179,6 +182,7 @@ test('宿主 API：注册全部精确路由', () => {
     ['/api/session-cloudsync/session-scope', ['POST'], 'buffered'],
     ['/api/session-cloudsync/toolchain', ['GET'], 'buffered'],
     ['/api/session-cloudsync/attachments/status', ['GET'], 'buffered'],
+    ['/api/session-cloudsync/attachments/local-status', ['GET'], 'buffered'],
     ['/api/session-cloudsync/attachments/repair', ['POST'], 'buffered'],
     ['/api/session-cloudsync/cwd', ['POST'], 'buffered'],
     ['/api/session-cloudsync/blocked', ['POST'], 'buffered'],
@@ -427,12 +431,12 @@ test('宿主 API：blocked 决策按 sessionId/action 调用控制面', async ()
     new Request('http://host/api/session-cloudsync/blocked', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ sessionId: 'session-blocked', action: 'force', createdAt: 42, formatVersion: 4 }),
+      body: JSON.stringify({ sessionId: 'session-blocked', action: 'ignore', createdAt: 42, formatVersion: 4 }),
     }),
   )
   assert.equal(response.status, 200)
   assert.equal(seen, 'session-blocked')
-  assert.equal(seenAction, 'force')
+  assert.equal(seenAction, 'ignore')
   assert.equal(seenCreatedAt, 42)
   assert.deepEqual((await bodyOf(response)).value, { ok: true })
 
@@ -445,6 +449,15 @@ test('宿主 API：blocked 决策按 sessionId/action 调用控制面', async ()
   )
   assert.equal(restored.status, 200)
   assert.equal(seenAction, 'restore')
+
+  const removedForce = await route(routes, '/api/session-cloudsync/blocked').fetch(
+    new Request('http://host/api/session-cloudsync/blocked', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: 'session-blocked', action: 'force', createdAt: 42, formatVersion: 4 }),
+    }),
+  )
+  assert.equal(removedForce.status, 400)
 })
 
 test('宿主 API：replace 按 sessionId 生成覆盖计划', async () => {
@@ -517,6 +530,24 @@ test('宿主 API：attachments/status 按 sessionId 返回只读对账', async (
     new Request('http://host/api/session-cloudsync/attachments/status'),
   )
   assert.equal(bad.status, 400)
+})
+
+test('宿主 API：attachments/local-status 只返回本机预检', async () => {
+  let seen = ''
+  const routes = createHostApi(control({
+    localAttachmentStatus: async (sessionId) => {
+      seen = sessionId
+      return { sessionId, localReferenced: 3, localPresent: 1, localMissing: 2 }
+    },
+  }))
+  const response = await route(routes, '/api/session-cloudsync/attachments/local-status').fetch(
+    new Request('http://host/api/session-cloudsync/attachments/local-status?sessionId=session-local'),
+  )
+  assert.equal(response.status, 200)
+  assert.equal(seen, 'session-local')
+  assert.deepEqual((await bodyOf(response)).value, {
+    sessionId: 'session-local', localReferenced: 3, localPresent: 1, localMissing: 2,
+  })
 })
 
 test('宿主 API：attachments/repair 调用控制面并校验 sessionId', async () => {

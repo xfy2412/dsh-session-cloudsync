@@ -1,6 +1,6 @@
 # 0.1.x 会话恢复批次 A
 
-> 状态：待实现，2026-12-13。目标是修复真实用户已经撞到的分叉/附件问题，
+> 状态：实现完成，待发布，2026-12-14。目标是修复真实用户已经撞到的分叉/附件问题，
 > 不引入新的会话状态模型。状态模型重构见 [0.2.0-STATE-REFACTOR.md](0.2.0-STATE-REFACTOR.md)。
 >
 > 约束：插件 Host 与 Client 由同一个包发布，版本必然一致；插件更新需要重启
@@ -27,6 +27,8 @@
   - `createdAt`
   - `formatVersion`
   - `message`
+- 任务执行层保留 `kind`/生命周期，并在 `diverged` 失败时调用 controller 的
+  blocked 记录；不能只修任务函数，否则任务模式仍会丢操作入口。
 - controller 在收到 `diverged` 失败时稳定记录 blocked；
 - blocked 记录要跨下一轮状态保留，直到用户处理或会话成功同步；
 - 「接受远端」继续复用现有 `prepareReplace` → `ReplaceDialog` 流程：
@@ -40,7 +42,7 @@
 - 推送失败后 `blocked.kind === 'diverged'`；
 - 气泡和底栏都能打开详情卡片；
 - 点击「接受远端」生成替换脚本；
-- 会话仍在运行时按钮禁用并显示原因。
+- 「接受远端」不因会话运行中禁用；生成的脚本会自行检查 DSH 是否仍在运行。
 
 ## A2. 删除“强行写入”
 
@@ -72,6 +74,10 @@ decision.action === 'ignore'
 → 不重复报 diverged
 → UI 显示“仅本地”
 ```
+
+实现入口：`SyncController.localOnlyRoots()` + `withoutLocalOnly()`，在
+`planRound` 生成 entries 后、任务表生成前过滤，确保根会话和子代理闭包
+都不进入计划。
 
 语义文案：
 
@@ -147,7 +153,7 @@ session-xxxx
 - 接受远端：主操作，生成脚本，不直接删除本地；
 - 仅本地继续：二次确认，说明远端不合并；
 - 检查附件：只在本机缺失或服务器索引可用时显示；
-- 重试同步：会话 live 时禁用；
+- 立即同步：不因会话 live 禁用；live 只会阻塞拉取，推送仍可执行；
 - 复制诊断：不包含 token、口令、附件内容；
 - 所有破坏性操作使用危险样式，二次确认。
 
@@ -159,6 +165,9 @@ session-xxxx
 - 打开同一个详情卡片；
 - 用户选择「接受远端」或「仅本地继续」后再进入；
 - 已打开的会话仍由 Host 的 `agent/pre-step` 拦截写入。
+
+复用现有 `uiWorkspace.openSession` 包装与 DOM capture guard；分叉拦截
+改为打开统一详情卡片，不再只弹 toast。
 
 不要只依赖 composer 拦截；列表、快捷键、恢复会话都必须经过同一检查。
 
@@ -193,13 +202,16 @@ GET /api/session-cloudsync/attachments/local-status?sessionId=...
 
 ### 缓存
 
-按以下键缓存：
+按会话缓存一次扫描结果：
 
 ```text
-sessionId + localLastSeq
+sessionId
 ```
 
-本地追加事件或切换会话后失效；同一会话切换回来不重复全量扫描。
+- 同一会话切回来不重复扫描；
+- 不设 TTL，不做周期扫描，不在发送前再次扫描；
+- 附件修复成功后显式失效一次，让底栏和 composer 重新判断；
+- 预检本身不请求服务器。
 
 ### UI
 
@@ -229,11 +241,12 @@ sessionId + localLastSeq
 - 列表打开被 diverged 拦截；
 - 本地附件预检命中 72 个缺失，composer 禁用；
 - 预检不请求服务端；
-- 旧缓存/旧接口不再被调用。
+- 旧会话状态不做迁移；`force` 完全移除；
+- 0.3 投影缓存的新旧双路径各自保留。
 
 ## A8. 发布
 
-- 独立插件补丁版本；
+- 独立插件补丁版本；当前 0.1.7 已发布，本批次应发 0.1.8；
 - 不改服务器协议；
 - 发布前确认 `check:plugin`、`test:integration`、构建和打包；
 - 按标准发版流程打 `plugin-vX.Y.Z` tag。

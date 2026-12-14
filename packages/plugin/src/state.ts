@@ -127,7 +127,7 @@ function decisionsFrom(value: unknown): readonly BlockedDecision[] | undefined {
     const formatVersion = entry['formatVersion']
     const message = entry['message']
     if (typeof sessionId !== 'string' || sessionId === ''
-      || (action !== 'ignore' && action !== 'force')
+      || action !== 'ignore'
       || !Number.isSafeInteger(at)
       || !Number.isSafeInteger(createdAt)
       || !Number.isSafeInteger(formatVersion)

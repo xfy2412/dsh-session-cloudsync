@@ -162,8 +162,8 @@ ctx.conversation.blocks.set(sessionId, { reason: '正在同步，暂不可继续
 `history.follow` → `promote` → `resume`，发消息走 `resolveAgent` → `resume`；两者都可能补
 closers/end-seed。所以 composer block 与列表拦截是防误 resume/分叉的两层，不能互相替代。
 
-`diverged`/未同步会话的输入拦截带风险说明；用户勾选“理解强行写入会产生分叉”后才解除
-本地写入。强行写入只允许本地继续，不自动推送、不自动合并。
+`diverged`/未同步会话的输入拦截带风险说明；用户选择“接受远端”或“仅本地继续”。
+仅本地继续只保留本机版本，不自动推送、不自动合并。
 
 ### 5.2 会话列表：没有官方 disable，需要自己拦
 
@@ -258,7 +258,7 @@ closers/end-seed。所以 composer block 与列表拦截是防误 resume/分叉�
 - [x] 全局单写者租约：进程存活期间续租；没有 held 时只拉取；服务端 append/create/delete 强制要求；
 - [x] 客户端 foreign/lost 时只置灰上传（底栏推送按钮 / 气泡「只读同步」），不阻止本机打开/写入；
 - [x] client `uiWorkspace.openSession` 包装：覆盖搜索结果/ schedule / feedback 等入口，探测/安装失败 fail-open；
-- [x] `diverged` 会话的 composer/列表拦截与「忽略 / 强行写入 / 接受远端」处理（`POST /blocked`、`POST /replace`）；“未同步”不是独立状态，不单独拦；
+- [x] `diverged` 会话的 composer/列表拦截与「仅本地继续 / 接受远端」处理（`POST /blocked`、`POST /replace`）；“未同步”不是独立状态，不单独拦；
 - [ ] `nonPortable` 会话的本地警告、确认后接收端追加修正与租约推送；
 - [ ] 可选视觉蒙版；
 - [ ] GUI 回归：下拉、拖拽、键盘操作、深链打开都不误 resume；

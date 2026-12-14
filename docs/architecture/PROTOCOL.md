@@ -416,9 +416,10 @@ HTTP 映射：
 | `POST /api/session-cloudsync/sync` | 无 body 或 `{}` 时跑整轮；`{sessionId, direction:"push"\|"pull"}` 时只跑一个会话（推送需全局写租约，未持有时返回 `code:"lease-held"`；不在同步范围返回 `not-in-scope`；上一轮未结束返回 `already-running`、退避中返回 `backoff`） |
 | `POST /api/session-cloudsync/session-scope` | `{sessionId, enabled, choice?}` 改上传白名单（等价于设置页 `syncSessionIds`）；工作区未绑定时返回 `{status:"needs-binding", key, path, candidates, willCreateNew}`，带 `choice:"create"` 或远端 `workspaceKey` 再调一次才写入；另可能返回 `done`/`unmapped`/`error` |
 | `GET /api/session-cloudsync/events` | 状态 SSE；首帧全量快照，之后按状态版本合并 |
+| `GET /api/session-cloudsync/attachments/local-status?sessionId=` | 只读本机会话日志引用的附件是否存在；不请求服务器，不下载附件 |
 | `POST /api/session-cloudsync/attachments/repair` | `{sessionId}`：扫描本地事件引用的附件，把缺失的从服务端索引补齐；返回 `{scanned, missing, downloaded, failed:[{attachmentId, reason}]}`，幂等 |
 | `POST /api/session-cloudsync/cwd` | `{sessionId, action:"fix"\|"skip"}`：`fix` 在持全局租约时追加修正并推送（否则 `status:"lease-held"`），`skip` 直接按远端 cwd 挂载并清 pending |
-| `POST /api/session-cloudsync/blocked` | `{sessionId, action:"ignore"\|"force"\|"restore", createdAt, formatVersion}`：分叉会话的人工决定，缺生命周期字段返回 `400` |
+| `POST /api/session-cloudsync/blocked` | `{sessionId, action:"ignore"\|"restore", createdAt, formatVersion}`：分叉会话的人工决定；`ignore` 保留本机并停止同步，缺生命周期字段返回 `400` |
 | `POST /api/session-cloudsync/replace` | 生成"远端覆盖本地"的停机脚本（只生成不执行） |
 | `POST /api/session-cloudsync/workspaces/bind` | 一次性 `workspaceKey → localPath` 绑定 |
 | `GET /api/session-cloudsync/workspaces` | 同步列表：工作区、会话计数、绑定与未映射远端工作区（`SyncWorkspaceList`） |

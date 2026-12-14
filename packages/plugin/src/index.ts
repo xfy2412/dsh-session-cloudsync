@@ -16,7 +16,7 @@ import { accessSync, chmodSync, constants as fsConstants, existsSync, mkdirSync,
 import { basename, dirname, isAbsolute, join, parse } from 'node:path'
 import { SyncController, type SyncRunResult, type TaskRunner } from './controller.ts'
 import { buildSessionTree, pathKeyOf } from './closure.ts'
-import { planSync, type LocalPlanSnapshot, type RemoteSessionSummary, type SyncPlanEntry, type SyncReceipt } from './sync-plan.ts'
+import { planSync, withoutLocalOnly, type LocalPlanSnapshot, type RemoteSessionSummary, type SyncPlanEntry, type SyncReceipt } from './sync-plan.ts'
 import { prepareReplaceScript } from './replace.ts'
 import {
   warmSessionProjection,
@@ -33,6 +33,7 @@ import { registerToolchainTool, type ToolchainToolService } from './toolchain-to
 import { deviceChangeMessage, prependDeviceChange, shouldInjectDeviceNotice, type SessionEventLike } from './device-notice.ts'
 import {
   correctCwd as correctSessionCwd,
+  localAttachmentStatus,
   pullSessionTask,
   pushSessionTask,
   readRemoteSessionMeta,
@@ -1787,6 +1788,8 @@ export function apply(ctx: Context, config: Config): void {
     const totalEvents = direction === 'pull'
       ? Math.max(0, remoteLast - localLast)
       : Math.max(0, localLast - remoteLast)
+    const createdAt = entry.local?.header.createdAt ?? entry.remote?.createdAt
+    const formatVersion = entry.local?.header.version ?? entry.remote?.formatVersion
     return {
       ordinal,
       sessionId: entry.sessionId,
@@ -1806,6 +1809,8 @@ export function apply(ctx: Context, config: Config): void {
       doneEvents: 0,
       progress: 0,
       ...state === 'blocked' ? { error: entry.error ?? '会话被阻塞' } : {},
+      ...(createdAt === undefined ? {} : { createdAt }),
+      ...(formatVersion === undefined ? {} : { formatVersion }),
     }
   }
 
@@ -1911,8 +1916,8 @@ export function apply(ctx: Context, config: Config): void {
         receipts,
       })
       // 未在 syncSessionIds 里的根只允许 pull，不能因为本机领先而上传。
-      const entries = plan.entries.filter((entry) =>
-        entry.action !== 'push' || selected.has(entry.rootId))
+      const entries = withoutLocalOnly(plan.entries, controller.localOnlyRoots())
+        .filter((entry) => entry.action !== 'push' || selected.has(entry.rootId))
       if (mode === 'manual') {
         const counts = { push: 0, pull: 0, none: 0, blocked: 0 }
         for (const entry of entries) {
@@ -2199,7 +2204,13 @@ export function apply(ctx: Context, config: Config): void {
       }
       if (task.direction === 'push') {
         if (deviceLease.snapshot().state !== 'held') {
-          return { state: 'deferred', totalEvents: task.totalEvents, doneEvents: task.doneEvents, error: '等待全局同步租约' }
+          return {
+            state: 'deferred',
+            totalEvents: task.totalEvents,
+            doneEvents: task.doneEvents,
+            error: '等待全局同步租约',
+            kind: 'lease-held',
+          }
         }
         if (entry.local === undefined) throw new Error('推送任务缺少本地快照')
         const report = await pushSessionTask({
@@ -2213,6 +2224,13 @@ export function apply(ctx: Context, config: Config): void {
             totalEvents: report.totalEvents ?? task.totalEvents,
             doneEvents: report.doneEvents ?? 0,
             error: report.error ?? '推送失败',
+            ...(report.kind === undefined ? {} : { kind: report.kind }),
+            ...((report.createdAt ?? entry.local?.header.createdAt) === undefined
+              ? {}
+              : { createdAt: report.createdAt ?? entry.local?.header.createdAt }),
+            ...((report.formatVersion ?? entry.local?.header.version) === undefined
+              ? {}
+              : { formatVersion: report.formatVersion ?? entry.local?.header.version }),
           }
         }
         if (report.status === 'remote-ahead') {
@@ -2284,6 +2302,9 @@ export function apply(ctx: Context, config: Config): void {
           totalEvents: report.totalEvents ?? task.totalEvents,
           doneEvents: 0,
           error: report.error ?? '拉取失败',
+          ...(report.kind === undefined ? {} : { kind: report.kind }),
+          ...(report.createdAt === undefined ? {} : { createdAt: report.createdAt }),
+          ...(report.formatVersion === undefined ? {} : { formatVersion: report.formatVersion }),
         }
       }
       if (report.status === 'unmapped' || report.status === 'excluded') {
@@ -2758,6 +2779,10 @@ export function apply(ctx: Context, config: Config): void {
       ...attachmentsBridge === undefined ? {} : { attachments: attachmentsBridge },
       persistence: { open: (id: string, access: 'read') => ctx.sessionPersistence.open(id as SessionId, access) },
     }, sessionId),
+    localAttachmentStatus: (sessionId: string) => localAttachmentStatus({
+      ...attachmentsBridge === undefined ? {} : { attachments: attachmentsBridge },
+      persistence: { open: (id: string, access: 'read') => ctx.sessionPersistence.open(id as SessionId, access) },
+    }, sessionId),
     environmentFacts: (refresh?: boolean) => localEnvironment.facts(refresh === true ? { refresh: true } : {}),
     perf: () => perf.snapshot(),
     config: async (): Promise<SyncConfigSnapshot> => {
@@ -2928,7 +2953,7 @@ export function apply(ctx: Context, config: Config): void {
     },
     resolveBlocked: async (
       sessionId: string,
-      action: 'ignore' | 'force' | 'restore',
+      action: 'ignore' | 'restore',
       createdAt: number,
       formatVersion: number,
     ) => {

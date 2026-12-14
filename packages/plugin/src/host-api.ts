@@ -9,7 +9,7 @@
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { classifySyncError } from './engine.ts'
-import type { AttachmentRepairReport, AttachmentStatusReport, CwdCorrectionResult, PassphraseCheck, ServerProbeResult, SyncTestResult } from './engine.ts'
+import type { AttachmentRepairReport, AttachmentStatusReport, CwdCorrectionResult, LocalAttachmentStatus, PassphraseCheck, ServerProbeResult, SyncTestResult } from './engine.ts'
 import type { EnvironmentFacts } from './device-info.ts'
 import type { ReplacePlan } from './replace.ts'
 import type { SyncRunResult } from './controller.ts'
@@ -89,14 +89,16 @@ export interface SyncControl {
   repairAttachments(sessionId: string): Promise<AttachmentRepairReport>
   /** 只读统计本机/服务器附件差异，不下载附件正文。 */
   attachmentStatus(sessionId: string): Promise<AttachmentStatusReport>
+  /** 只读统计本机附件差异，不请求服务器。 */
+  localAttachmentStatus(sessionId: string): Promise<LocalAttachmentStatus>
   /** 读取本机环境事实；`refresh` 强制重探工具链。 */
   environmentFacts(refresh?: boolean): Promise<EnvironmentFacts>
   /** 接收端 cwd 决策：fix 追加修正并推送；skip 直接挂载原会话。 */
   cwdDecision(sessionId: string, action: 'fix' | 'skip'): Promise<CwdCorrectionResult>
-  /** 分叉会话的人工决定：ignore 不再自动提示；force 解除写入拦截；restore 恢复阻塞。 */
+  /** 分叉会话的人工决定：ignore 仅本地继续；restore 恢复阻塞。 */
   resolveBlocked(
     sessionId: string,
-    action: 'ignore' | 'force' | 'restore',
+    action: 'ignore' | 'restore',
     createdAt: number,
     formatVersion: number,
   ): Promise<{ readonly ok: true }>
@@ -622,6 +624,26 @@ export function createHostApi(control: SyncControl): readonly HostFetchRoute[] {
       },
     },
     {
+      path: '/api/session-cloudsync/attachments/local-status',
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: async (request: Request) => {
+        try {
+          const sessionId = new URL(request.url).searchParams.get('sessionId')?.trim() ?? ''
+          if (sessionId === '') {
+            return json({ ok: false, error: { code: 'bad-request', message: '需要 sessionId' } }, 400)
+          }
+          return json({ ok: true, value: await control.localAttachmentStatus(sessionId) })
+        } catch (error: unknown) {
+          const classified = classifySyncError(error)
+          return json({
+            ok: false,
+            error: { code: classified.kind, message: classified.message },
+          }, 500)
+        }
+      },
+    },
+    {
       path: '/api/session-cloudsync/attachments/repair',
       methods: ['POST'],
       requestBody: 'buffered',
@@ -679,9 +701,7 @@ export function createHostApi(control: SyncControl): readonly HostFetchRoute[] {
           const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : ''
           const action = body.action === 'ignore'
             ? 'ignore'
-            : body.action === 'force'
-              ? 'force'
-              : body.action === 'restore' ? 'restore' : ''
+            : body.action === 'restore' ? 'restore' : ''
           const createdAt = typeof body.createdAt === 'number' && Number.isSafeInteger(body.createdAt) ? body.createdAt : undefined
           const formatVersion = typeof body.formatVersion === 'number' && Number.isSafeInteger(body.formatVersion) ? body.formatVersion : undefined
           if (sessionId === '' || action === '' || createdAt === undefined || formatVersion === undefined) {

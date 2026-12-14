@@ -8,7 +8,7 @@
 >
 > 本文定两件事：
 > 1. 怎样判断本地会话和远端会话是不是**同一个会话**；
-> 2. 启动/同步前怎样判断安全项、冲突项；已选根会话的安全项默认自动，冲突/未映射才要求确认或忽略。
+> 2. 启动/同步前怎样判断安全项、冲突项；已选根会话的安全项默认自动，冲突/未映射才要求确认或仅本地继续。
 
 ## 1. 不变量
 
@@ -19,7 +19,7 @@
    内容相同的 `session/end-seed` 空标记（只有 `time` 不同），按等价处理并采用远端
    那条（`shared/src/chain.ts` 的 `markerEquivalent`、`engine.ts` 的 `verifySharedPrefix`）；
 5. **服务端没有“会话 cwd”**；工作区落点由 opaque `workspaceKey` + 本机绑定决定；
-6. 被忽略的会话不再硬阻塞，但必须提供显式「恢复拦截」。
+6. 被标记仅本地的会话不再硬阻塞，但必须提供显式「恢复同步」。
 
 ## 2. 三个视图
 
@@ -252,12 +252,12 @@ plan 只做纯计算（本地快照 + 远端摘要 + receipt + 绑定）；分�
 - 安全项（`remote-missing` / `local-missing` 且有映射 / `remote-ahead` / `local-ahead`）
   直接执行；
 - 选中后不逐会话确认；拉取侧不需要勾选；
-- 冲突、未映射、需要强行写入分叉时才提示；
-- 气泡显示进度/结果与需处理项；冲突项在气泡里直接处理（忽略 / 强行写入 / 接受远端）。
+- 冲突、未映射、需要仅本地继续时才提示；
+- 气泡显示进度/结果与需处理项；冲突项在气泡里直接处理（接受远端 / 仅本地继续）。
 
 没有单独的“手工对账”列表；只有出现冲突 / 未映射 / cwd 决策时，气泡里才出现对应行。
 
-## 7. 选中后的自动执行、冲突拦截与忽略
+## 7. 选中后的自动执行、冲突拦截与仅本地继续
 
 ### 7.1 选中后的自动执行
 
@@ -268,25 +268,25 @@ plan 只做纯计算（本地快照 + 远端摘要 + receipt + 绑定）；分�
 - `local-missing` 只有在工作区已映射时才自动拉取；`unmapped` 不猜落点；
 - `nonPortable` 仍可按普通会话同步/备份；接收端在 apply 后、attach 前提示，用户确认后追加修正。
 
-### 7.2 冲突与强行写入
+### 7.2 冲突与仅本地继续
 
 当本地和远端都存在同一会话、但尚未同步或已 `diverged` 时：
 
 - 该会话的列表行（冷会话）与 composer 会被拦截；live 会话允许打开，只拦输入；
 - 提示“会话尚未同步/已分叉”，说明继续写入会产生本地分叉；
-- 同步气泡提供「忽略 / 强行写入 / 接受远端」三个动作（`POST /api/session-cloudsync/blocked`
-  与 `/replace`）；点「强行写入」即解除 Host 侧写入拦截，没有额外的复选框；
-- 强行写入只解除本地输入拦截，不自动推送、不自动合并、不把远端内容覆盖到本地；
-- 会话保持 `diverged`，后续由用户 fork 或人工处理；
-- 如果远端根本没有这个会话（`remote-missing`），本机只在白名单内推送，不会弹强行写入确认。
+- 同步气泡提供「接受远端 / 仅本地继续」两个动作（`POST /api/session-cloudsync/blocked`
+  与 `/replace`）；
+- 仅本地继续保留本机版本，停止该会话同步；不自动推送、不自动合并、不把远端内容覆盖到本地；
+- 会话保持 `local-only`，直到用户接受远端或恢复同步；
+- 如果远端根本没有这个会话（`remote-missing`），本机只在白名单内推送，不会弹仅本地确认。
 
-### 7.3 忽略
+### 7.3 仅本地继续
 
-- 冲突项在同步气泡里点「忽略」= **忽略**；不在上传白名单里的根本来就不参与推送，不产生提示；
-- 忽略按 `(sessionId, createdAt, formatVersion)` 持久化在宿主的 `blockedDecisions` 里，不写会话事件；
-- 被忽略的会话后续不再硬阻塞；可在同一位置「恢复拦截」；
-- 新会话不继承其他会话的忽略状态；
-- 同一位置提供「恢复拦截」，否则用户无法恢复。
+- 冲突项在同步气泡里点「仅本地继续」= **仅本地**；不在上传白名单里的根本来就不参与推送，不产生提示；
+- 仅本地按 `(sessionId, createdAt, formatVersion)` 持久化在宿主的 `blockedDecisions` 里，不写会话事件；
+- 被标记仅本地的会话后续不再硬阻塞，也不再进入 planner；可在同一位置「恢复同步」；
+- 新会话不继承其他会话的仅本地状态；
+- 同一位置提供「恢复同步」，否则用户无法恢复。
 
 ### 7.4 执行时重新校验
 
@@ -319,7 +319,7 @@ plan 只做纯计算（本地快照 + 远端摘要 + receipt + 绑定）；分�
    - 拉取：读本地 → 校验 header/前缀 → `pending` → download → append raw → `flush` → attach；
    - nonPortable：用户确认后租约内追加修正并推送，再 attach；
    - 推送：校验、lease、seal raw、upload、append；
-4. **持久化状态**：receipt、pending、忽略/强行写入决定、未映射会话；
+4. **持久化状态**：receipt、pending、仅本地/接受远端决定、未映射会话；
 5. **后续自动同步**：按 `nextRunAt` 重跑同一流程。
 
 ## 9. 持久化状态
@@ -334,13 +334,13 @@ interface PullJournal {
   pending?: { sessionId: string; targetSeq: number; at: number }
   cwdPending?: string[]
   blocked?: BlockedSessionState[]          // 分叉硬阻塞
-  blockedDecisions?: BlockedDecision[]     // ignore | force
+    blockedDecisions?: BlockedDecision[]     // ignore（仅本地继续）
   unmapped?: UnmappedSessionState[]
   receipts?: Record<string, SyncReceipt>   // 每会话上次对齐位置
 }
 ```
 
-- 忽略/强行写入只影响对应生命周期；会话重建（`createdAt`/`formatVersion` 变化）视为新项；
+- 仅本地继续只影响对应生命周期；会话重建（`createdAt`/`formatVersion` 变化）视为新项；
 - `receipts` 用本地 revision/字节数 + 远端 lastSeq/headChainHash 判断是否已对齐，避免
   每轮重读大日志；
 - 状态文件原子写（临时文件 + rename），解析失败按空状态处理。
@@ -353,7 +353,7 @@ interface PullJournal {
 | `working-directory/change` 投影 | 无 | 保持 raw |
 | 共享前缀校验 | 已实现 | `verifySharedPrefix` 逐远端批次比 raw，`end-seed` 空标记例外 |
 | 工作区 key/绑定 | 已实现 | 根会话 manifest 带 `workspaceKey`，本机 `bindings.json` 一次性绑定 |
-| 扫描 + 任务表 + 忽略/强行写入 | 已实现 | `planRound` / `taskRunner` / `blockedDecisions` |
+| 扫描 + 任务表 + 接受远端/仅本地继续 | 已实现 | `planRound` / `taskRunner` / `blockedDecisions` |
 | 远端-only 自动拉取范围 | 已收紧 | 只拉已绑定工作区的远端根，以及已选本地根的后代；不再“拉取所有远端会话” |
 
 **raw 前缀校验、`workspaceKey` 与接收端修正均已落地；剩余风险是 `diverged` /
@@ -374,10 +374,10 @@ interface PullJournal {
 - 本地 live 会话 → `local-active`；
 - 远端-only + 已映射工作区 → 提示拉取；
 - 远端-only + 未映射 → `unmapped`；
-- 忽略后再次扫描不再提示；
+- 仅本地继续后再次扫描不再提示；
 - 生命周期不同 → 不合并；
-- 本地+远端都存在但已 `diverged` → 打开时被拦截，点「强行写入」后才允许本地写入；
-- 强行写入只解除本地写入，不自动推送/合并；
+- 本地+远端都存在但已 `diverged` → 打开时被拦截，选择「接受远端」或「仅本地继续」；
+- 仅本地继续只保留本机版本，不自动推送/合并；
 - 已选根会话的普通同步不弹逐会话确认，只在冲突/未映射时提示；
 - 执行前远端变化 → 重新 plan，不写半截。
 
@@ -388,8 +388,8 @@ interface PullJournal {
 - `nonPortable` 是本地警告，基于当前/最后 cwd；
 - 接收端修正：用户确认后 append 一条 cwd 事件，租约内立即推送；
 - 工作区外路径不映射到工作区根，不改写历史；
-- 上传白名单之外的根不推送（不等于删除远端）；冲突项在气泡里选择忽略或强行写入；
-- 忽略后远端更新不再硬阻塞，可在气泡里恢复拦截；
-- 已勾选根会话的普通同步自动执行，只有冲突/未映射/强行写入分叉才提示用户；
+- 上传白名单之外的根不推送（不等于删除远端）；冲突项在气泡里选择接受远端或仅本地继续；
+- 仅本地继续后远端更新不再硬阻塞，可在气泡里恢复同步；
+- 已勾选根会话的普通同步自动执行，只有冲突/未映射/仅本地继续分叉才提示用户；
 - 首启向导和设置页都可以设置工作区映射；
 - 同路径作为「本机身份」自动对应，不需要绑定；不同路径由用户手动建立一次性绑定。

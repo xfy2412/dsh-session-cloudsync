@@ -84,6 +84,20 @@ export interface SyncPlan {
   readonly entries: readonly SyncPlanEntry[]
 }
 
+/**
+ * 去掉用户选择“仅本地继续”的根会话及其子代理闭包。
+ * @param entries - 规划条目。
+ * @param localOnlyRoots - 仅本地的根会话 id。
+ * @returns 仍参与同步的条目。
+ */
+export function withoutLocalOnly(
+  entries: readonly SyncPlanEntry[],
+  localOnlyRoots: ReadonlySet<string>,
+): SyncPlanEntry[] {
+  if (localOnlyRoots.size === 0) return [...entries]
+  return entries.filter((entry) => !localOnlyRoots.has(entry.rootId))
+}
+
 /** 规划输入。 */
 export interface SyncPlanInput {
   /** 本地全部快照；必须来自 ctx.sessionPersistence.list()。 */

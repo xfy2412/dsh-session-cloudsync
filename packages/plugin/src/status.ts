@@ -175,6 +175,11 @@ export interface SyncTaskView {
   readonly totalBytes?: number
   readonly doneBytes?: number
   readonly error?: string
+  /** 任务失败分类；用于详情卡片和续跑判断。 */
+  readonly kind?: SyncErrorKind
+  /** 会话生命周期；失败时把 blocked 绑定到这一代会话。 */
+  readonly createdAt?: number
+  readonly formatVersion?: number
 }
 
 /** 手动同步的校验进度。 */
@@ -252,7 +257,7 @@ export interface BlockedDecisionView {
   readonly sessionId: string
   readonly createdAt: number
   readonly formatVersion: number
-  readonly action: 'ignore' | 'force'
+  readonly action: 'ignore'
   readonly message: string
   readonly at: number
 }

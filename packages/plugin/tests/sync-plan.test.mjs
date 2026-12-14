@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { planSync } from '../src/sync-plan.ts'
+import { planSync, withoutLocalOnly } from '../src/sync-plan.ts'
 
 const root = {
   header: { id: 'root', createdAt: 1, version: 4, cwd: 'D:/work' },
@@ -241,4 +241,14 @@ test('规划器：字节数不变即本地未变（历史代际会话的 revisio
   })
   assert.equal(grown.entries[0].action, 'push')
   assert.equal(grown.entries[0].reason, 'local-ahead')
+})
+
+test('仅本地根会话连同子代理闭包一起从规划中移除', () => {
+  const entries = [
+    { sessionId: 'root', rootId: 'root', depth: 0, isSubagent: false, action: 'push', reason: 'local-ahead' },
+    { sessionId: 'child', rootId: 'root', depth: 1, isSubagent: true, action: 'pull', reason: 'remote-ahead' },
+    { sessionId: 'other', rootId: 'other', depth: 0, isSubagent: false, action: 'push', reason: 'local-ahead' },
+  ]
+  assert.deepEqual(withoutLocalOnly(entries, new Set(['root'])).map((entry) => entry.sessionId), ['other'])
+  assert.deepEqual(withoutLocalOnly(entries, new Set()).map((entry) => entry.sessionId), ['root', 'child', 'other'])
 })

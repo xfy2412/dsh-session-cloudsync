@@ -144,6 +144,34 @@ test('控制器：任务模式保留失败任务并进入退避', async () => {
   assert.equal(result.status.run.tasks[0].error, '上传失败')
 })
 
+test('控制器：任务模式的 diverged 失败也会稳定进入 blocked', async () => {
+  const controller = new SyncController({
+    tasks: {
+      scan: async () => ({
+        tasks: [{
+          ordinal: 0, sessionId: 'bad', rootId: 'bad', depth: 0,
+          direction: 'push', state: 'queued', reason: 'local-ahead',
+          totalEvents: 1, doneEvents: 0, progress: 0, createdAt: 10, formatVersion: 4,
+        }],
+      }),
+      execute: async () => ({
+        state: 'failed',
+        error: '共享前缀事件 seq 5342 不一致（diverged）',
+        kind: 'diverged',
+        createdAt: 10,
+        formatVersion: 4,
+      }),
+    },
+    persist: () => {},
+    configuration: () => ({ configured: true }),
+    intervalMs: 60_000,
+  })
+  const result = await controller.run({ manual: true })
+  assert.equal(result.ok, false)
+  assert.equal(controller.isBlocked('bad', 10, 4), true)
+  assert.equal(result.status.sessions.find((session) => session.sessionId === 'bad').blocked.kind, 'diverged')
+})
+
 test('控制器：实时阶段进入 live，轮次结束后收敛', async () => {
   let fixture
   fixture = createController({
@@ -423,14 +451,15 @@ test('控制器：分叉会话进入 blocked、持久化，并在后续成功同
   assert.equal(fixture.controller.isBlocked('s-diverged', 10, 4), true)
   assert.deepEqual(fixture.persists.at(-1).blocked.map((entry) => entry.sessionId), ['s-diverged'])
 
-  fixture.controller.resolveBlocked('s-diverged', 'force', 10, 4)
+  fixture.controller.resolveBlocked('s-diverged', 'ignore', 10, 4)
   assert.equal(fixture.controller.isBlocked('s-diverged', 10, 4), false)
   assert.equal(fixture.controller.snapshot().sessions.find((session) => session.sessionId === 's-diverged').blocked, undefined)
   assert.deepEqual(fixture.persists.at(-1).blockedDecisions, [
-    { sessionId: 's-diverged', action: 'force', message: '共享前缀批次 3 不一致（diverged）', at: 1_000, createdAt: 10, formatVersion: 4 },
+    { sessionId: 's-diverged', action: 'ignore', message: '共享前缀批次 3 不一致（diverged）', at: 1_000, createdAt: 10, formatVersion: 4 },
   ])
+  assert.equal(fixture.controller.localOnlyRoots().has('s-diverged'), true)
 
-  // 同一分叉再次出现时，不把用户已经强行写入的会话重新锁上。
+  // 同一分叉再次出现时，不把用户已经选择仅本地的会话重新锁上。
   const again = await fixture.controller.run({ manual: true })
   assert.equal(again.ok, false)
   assert.equal(fixture.controller.isBlocked('s-diverged', 10, 4), false)
@@ -465,7 +494,7 @@ test('控制器：blocked 决定按生命周期匹配，不误伤同 id 的新�
     formatVersion: 4,
   })
 
-  fixture.controller.resolveBlocked('s-life', 'force', 10, 4)
+  fixture.controller.resolveBlocked('s-life', 'ignore', 10, 4)
   assert.equal(fixture.controller.isBlocked('s-life', 10, 4), false)
   assert.equal(fixture.controller.snapshot().sessions.find((session) => session.sessionId === 's-life').blocked, undefined)
 })

@@ -1,8 +1,8 @@
 /**
  * 构建发布用的运行时代码：把 `src/**.ts` 转成 `lib/**.js`。
  *
- * 用 Node 自带的 TypeScript 转换（`module.stripTypeScriptTypes` 的 transform
- * 模式），而不是引入编译器依赖：DSH 加载器以普通 Node ESM 启动插件，不装
+ * 用 Node 自带的 TypeScript 转换（`module.stripTypeScriptTypes`），而不是
+ * 引入编译器依赖：DSH 加载器以普通 Node ESM 启动插件，不装
  * TypeScript 钩子，所以包的入口必须是 JavaScript。
  *
  * M3 的引擎复用了 `packages/shared` 的批次/加密原语。这里把这些共享模块也
@@ -45,7 +45,8 @@ function sources(dir) {
  */
 function compile(file, transformImports) {
   const transformed = stripTypeScriptTypes(readFileSync(file, 'utf8'), {
-    mode: 'transform',
+    // Node 26 只接受 strip；本插件源码只用可擦除类型，不需要 transform。
+    mode: 'strip',
     sourceUrl: path.basename(file),
   })
   return transformImports(transformed)
