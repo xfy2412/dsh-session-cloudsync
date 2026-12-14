@@ -40,6 +40,8 @@ M0 免重启 ingest → M1 shared 基础 → M2 自部署服务端 → M3 插件
 - [DESIGN.md](../architecture/DESIGN.md)：范围、数据分层、传输单位、并发、加密、兼容边界。
 - [VAULT.md](../sync/VAULT.md)：L2/L3 加密附加数据层、多工作区映射、设备台账与插件版本匹配（V0–V3 已实现；V4 工具链与笔记首版已做，保留暂缓）。
 - [SESSION-BAR-ATTACHMENT-BACKFILL.md](SESSION-BAR-ATTACHMENT-BACKFILL.md)：会话底栏事件驱动重构、附件面板、历史附件索引补传。
+- [SESSION-RECOVERY-BATCH-A.md](SESSION-RECOVERY-BATCH-A.md)：0.1.x 会话救援批次：恢复接受远端、仅本地继续、统一详情卡片、本地附件预检。
+- [0.2.0-STATE-REFACTOR.md](0.2.0-STATE-REFACTOR.md)：0.2.0 会话 relation/execution 状态重构。
 - [0.2.0-REQUEST-BUDGET.md](0.2.0-REQUEST-BUDGET.md)：公开服务请求预算、changes 发现、批次分页、WAF 与限流规划。
 - [ATTACHMENT-SYNC-DESIGN.md](ATTACHMENT-SYNC-DESIGN.md)：附件同步、索引与修复设计。
 - [CWD.md](../architecture/CWD.md)：header canonical、事件 raw、接收端 cwd 修正。
