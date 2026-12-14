@@ -11,10 +11,39 @@
  * @module dsh-session-cloudsync/projection-warm
  */
 
-/** `sessionProjectionCache` 的最小结构；宿主没加载该服务时整体跳过。 */
+/**
+ * `sessionProjectionCache` 的最小结构；宿主没加载该服务时整体跳过。
+ *
+ * 0.2.x 使用 `coldSnapshot` / `cachedSnapshot`；0.3 移除了这两个方法，
+ * 只保留 `write`，读取改由 {@link ProjectionReaderLike} 完成。
+ */
 export interface ProjectionCacheLike {
-  coldSnapshot(meta: unknown, inheritedEventCount: number, events: readonly unknown[]): unknown
-  cachedSnapshot(meta: unknown, keys?: readonly string[]): { readonly asOfSeq?: unknown } | undefined
+  coldSnapshot?(meta: unknown, inheritedEventCount: number, events: readonly unknown[]): unknown
+  cachedSnapshot?(meta: unknown, keys?: readonly string[]): { readonly asOfSeq?: unknown } | undefined
+  /** 0.3 的显式写回入口；由拉取后的 Session 生成缓存记录。 */
+  write?(session: unknown): Promise<void>
+}
+
+/** 0.3 `sessionProjections` 的零 I/O 缓存读取面。 */
+export interface ProjectionReaderLike {
+  getProjectionsFromCache(
+    header: unknown,
+    keys?: readonly string[],
+    options?: { readonly acceptLowerFormatVersion?: boolean },
+  ): { readonly asOfSeq?: unknown } | undefined
+}
+
+/** 0.3 `sessionData` 的写模式打开面。 */
+export interface SessionDataLike {
+  open(id: string, options: { readonly mode: 'write' }): Promise<{
+    flush?(): Promise<void>
+    close(): Promise<void>
+  }>
+}
+
+/** 0.3 `ctx.sessions` 的 prepare 面。 */
+export interface SessionStoreLike {
+  prepare(data: unknown, options: { readonly mode: 'restore' }): unknown
 }
 
 /** 一次预热要折叠的完整本地日志。 */
@@ -36,6 +65,12 @@ export interface ProjectionWarmOptions {
   readonly timeoutMs?: number
   /** 等待时的轮询间隔，毫秒；缺省 10。 */
   readonly pollIntervalMs?: number
+  /** 0.3 的读取面；存在时优先走新接口。 */
+  readonly projections?: ProjectionReaderLike
+  /** 0.3 的会话数据服务；用于重新生成缓存记录。 */
+  readonly sessionData?: SessionDataLike
+  /** 0.3 的会话存储；用于 `prepare` 一个未进入 Store 的 Session。 */
+  readonly sessions?: SessionStoreLike
   readonly logger?: { warn(message: string): void }
 }
 
@@ -55,9 +90,15 @@ export function projectionNeedsWarm(
   cache: ProjectionCacheLike | undefined,
   header: unknown,
   lastSeq: number,
+  projections?: ProjectionReaderLike,
 ): boolean {
-  if (cache === undefined || typeof cache.coldSnapshot !== 'function') return false
-  if (typeof cache.cachedSnapshot !== 'function') return false
+  if (cache === undefined) return false
+  if (typeof projections?.getProjectionsFromCache === 'function') {
+    // 新版只提供写回；没有 write 时无法补热，不要反复排任务。
+    if (typeof cache.write !== 'function') return false
+    return watermarkOf(cache, header, projections) < lastSeq
+  }
+  if (typeof cache.coldSnapshot !== 'function' || typeof cache.cachedSnapshot !== 'function') return false
   return watermarkOf(cache, header) < lastSeq
 }
 
@@ -76,10 +117,16 @@ export async function warmSessionProjection(
   input: ProjectionWarmInput,
   options: ProjectionWarmOptions = {},
 ): Promise<boolean> {
-  if (!projectionNeedsWarm(cache, input.header, input.lastSeq)) return false
+  if (!projectionNeedsWarm(cache, input.header, input.lastSeq, options.projections)) return false
   if (cache === undefined) return false
   try {
-    cache.coldSnapshot(input.header, input.inheritedEventCount, input.events)
+    if (canUseProjectionWriter(cache, options)) {
+      await rewriteProjectionCache(cache, input, options)
+    } else if (typeof cache.coldSnapshot === 'function') {
+      cache.coldSnapshot(input.header, input.inheritedEventCount, input.events)
+    } else {
+      return false
+    }
   } catch (error: unknown) {
     warn(options, input.sessionId, `重算失败：${messageOf(error)}`)
     return false
@@ -89,7 +136,7 @@ export async function warmSessionProjection(
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
   const intervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS
   const deadline = Date.now() + Math.max(0, timeoutMs)
-  while (watermarkOf(cache, input.header) < input.lastSeq) {
+  while (watermarkOf(cache, input.header, options.projections) < input.lastSeq) {
     if (Date.now() >= deadline) {
       warn(options, input.sessionId, `缓存写回在 ${timeoutMs}ms 内没有追上 seq ${input.lastSeq}`)
       return true
@@ -100,17 +147,80 @@ export async function warmSessionProjection(
 }
 
 /**
- * 读缓存当前水位（它服务的最低行 seq）；没有可用记录时视为无穷低。
- * @param cache - 宿主的投影缓存。
+ * 读缓存水位；优先用 0.3 的 `getProjectionsFromCache`，否则回退旧缓存。
+ * @param cache - 投影缓存。
+ * @param header - 会话头。
+ * @param projections - 0.3 的读取面。
+ * @returns 水位；读不到时为 `-Infinity`。
+ */
+function watermarkOf(cache: ProjectionCacheLike, header: unknown, projections?: ProjectionReaderLike): number {
+  if (typeof projections?.getProjectionsFromCache === 'function') {
+    try {
+      const seq = projections.getProjectionsFromCache(header)?.asOfSeq
+      return typeof seq === 'number' ? seq : Number.NEGATIVE_INFINITY
+    } catch {
+      return Number.NEGATIVE_INFINITY
+    }
+  }
+  return watermarkOfLegacy(cache, header)
+}
+
+/**
+ * 旧缓存的水位读取。
+ * @param cache - 投影缓存。
  * @param header - 会话头。
  * @returns 水位；读不到时为 `-Infinity`。
  */
-function watermarkOf(cache: ProjectionCacheLike, header: unknown): number {
+function watermarkOfLegacy(cache: ProjectionCacheLike, header: unknown): number {
   try {
-    const seq = cache.cachedSnapshot(header)?.asOfSeq
+    const seq = cache.cachedSnapshot?.(header)?.asOfSeq
     return typeof seq === 'number' ? seq : Number.NEGATIVE_INFINITY
   } catch {
     return Number.NEGATIVE_INFINITY
+  }
+}
+
+/**
+ * 新版缓存是否具备完整补热链路。
+ * @param cache - 投影缓存。
+ * @param options - 预热参数。
+ * @returns 是否可以走 0.3 的 Session → cache.write 路径。
+ */
+function canUseProjectionWriter(
+  cache: ProjectionCacheLike,
+  options: ProjectionWarmOptions,
+): boolean {
+  return typeof cache.write === 'function'
+    && typeof options.projections?.getProjectionsFromCache === 'function'
+    && typeof options.sessionData?.open === 'function'
+    && typeof options.sessions?.prepare === 'function'
+}
+
+/**
+ * 0.3 没有 `coldSnapshot`；打开会话数据、构造未进入 Store 的 Session，
+ * 再让缓存重新写一行。数据只读，不追加事件。
+ * @param cache - 投影缓存。
+ * @param input - 预热输入。
+ * @param options - 预热参数。
+ * @returns 写回完成。
+ */
+async function rewriteProjectionCache(
+  cache: ProjectionCacheLike,
+  input: ProjectionWarmInput,
+  options: ProjectionWarmOptions,
+): Promise<void> {
+  const sessionData = options.sessionData
+  const sessions = options.sessions
+  if (sessionData === undefined || sessions === undefined || cache.write === undefined) {
+    throw new Error('投影缓存缺少 0.3 写回服务')
+  }
+  const data = await sessionData.open(input.sessionId, { mode: 'write' })
+  try {
+    if (typeof data.flush === 'function') await data.flush()
+    const session = sessions.prepare(data, { mode: 'restore' })
+    await cache.write(session)
+  } finally {
+    await data.close()
   }
 }
 

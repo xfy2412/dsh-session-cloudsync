@@ -18,7 +18,15 @@ import { SyncController, type SyncRunResult, type TaskRunner } from './controlle
 import { buildSessionTree, pathKeyOf } from './closure.ts'
 import { planSync, type LocalPlanSnapshot, type RemoteSessionSummary, type SyncPlanEntry, type SyncReceipt } from './sync-plan.ts'
 import { prepareReplaceScript } from './replace.ts'
-import { warmSessionProjection, projectionNeedsWarm, type ProjectionCacheLike, type ProjectionWarmInput } from './projection-warm.ts'
+import {
+  warmSessionProjection,
+  projectionNeedsWarm,
+  type ProjectionCacheLike,
+  type ProjectionReaderLike,
+  type SessionDataLike,
+  type SessionStoreLike,
+  type ProjectionWarmInput,
+} from './projection-warm.ts'
 import { DeviceIdentityCache, LocalEnvironment, DEFAULT_TOOLCHAIN_COMMANDS, sanitizeAuthoredToolchain, type EnvironmentFacts, type ShellServiceLike } from './device-info.ts'
 import { registerEnvTool, type ToolsServiceLike } from './env-tool.ts'
 import { registerToolchainTool, type ToolchainToolService } from './toolchain-tool.ts'
@@ -1612,7 +1620,32 @@ export function apply(ctx: Context, config: Config): void {
    */
   const warmCachedProjection = async (input: ProjectionWarmInput): Promise<void> => {
     const cache = ctx.get('sessionProjectionCache') as ProjectionCacheLike | undefined
-    await warmSessionProjection(cache, input, { logger })
+    await warmSessionProjection(cache, input, {
+      logger,
+      ...projectionWarmServices(),
+    })
+  }
+
+  /**
+   * 收集 0.3 的投影补热服务；0.2 没有这些服务时返回空对象，由旧
+   * `coldSnapshot` 路径接管。
+   * @returns 可用的新接口。
+   */
+  const projectionWarmServices = (): {
+    readonly projections?: ProjectionReaderLike
+    readonly sessionData?: SessionDataLike
+    readonly sessions?: SessionStoreLike
+  } => {
+    const projections = ctx.get('sessionProjections') as ProjectionReaderLike | undefined
+    const sessionData = ctx.get('sessionData') as SessionDataLike | undefined
+    const store = ctx.sessions as unknown as { prepare?: SessionStoreLike['prepare'] }
+    return {
+      ...projections === undefined ? {} : { projections },
+      ...sessionData === undefined ? {} : { sessionData },
+      ...typeof store.prepare !== 'function'
+        ? {}
+        : { sessions: { prepare: (data, options) => store.prepare!(data, options) } },
+    }
   }
 
   /**
@@ -1624,7 +1657,12 @@ export function apply(ctx: Context, config: Config): void {
    * @returns 是否需要补热；宿主没有缓存服务时恒为 false。
    */
   const projectionBehind = (header: unknown, lastSeq: number): boolean =>
-    projectionNeedsWarm(ctx.get('sessionProjectionCache') as ProjectionCacheLike | undefined, header, lastSeq)
+    projectionNeedsWarm(
+      ctx.get('sessionProjectionCache') as ProjectionCacheLike | undefined,
+      header,
+      lastSeq,
+      ctx.get('sessionProjections') as ProjectionReaderLike | undefined,
+    )
 
   /** 启动/整轮前预占的写句柄：防前端在拉取前把会话"复活"。 */
   const pullHolds = new Map<string, WriteHandleLike>()

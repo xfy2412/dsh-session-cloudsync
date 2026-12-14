@@ -124,3 +124,58 @@ test('判断补热：无记录、水位落后为 true；已追平、无缓存服
   const broken = { coldSnapshot() {}, cachedSnapshot() { throw new Error('cache read failed') } }
   assert.equal(projectionNeedsWarm(broken, {}, 5), true)
 })
+
+test('0.3 路径用 getProjectionsFromCache 判断水位，并用 sessionData + prepare 写回', async () => {
+  const events = inputOf([{ type: 'test/event', seq: 5, time: 6, data: {} }])
+  let watermark = 2
+  const opened = []
+  const writes = []
+  let closed = false
+  const data = {
+    lastSeq: 5,
+    async flush() {},
+    async close() { closed = true },
+  }
+  const cache = {
+    async write(session) {
+      writes.push(session)
+      watermark = session.data.lastSeq
+    },
+  }
+  const projections = {
+    getProjectionsFromCache() {
+      return { asOfSeq: watermark }
+    },
+  }
+  const sessions = {
+    prepare(value) {
+      return { data: value }
+    },
+  }
+  const sessionData = {
+    async open(id, options) {
+      opened.push({ id, options })
+      return data
+    },
+  }
+
+  assert.equal(projectionNeedsWarm(cache, events.header, events.lastSeq, projections), true)
+  const result = await warmSessionProjection(cache, events, {
+    projections,
+    sessionData,
+    sessions,
+    timeoutMs: 20,
+    pollIntervalMs: 1,
+  })
+  assert.equal(result, true)
+  assert.deepEqual(opened, [{ id: 'warm-session', options: { mode: 'write' } }])
+  assert.equal(writes.length, 1)
+  assert.equal(writes[0].data, data)
+  assert.equal(closed, true)
+  assert.equal(projectionNeedsWarm(cache, events.header, events.lastSeq, projections), false)
+})
+
+test('0.3 路径缺少写回服务时判断为不需要补热，避免反复排任务', () => {
+  const projections = { getProjectionsFromCache() { return { asOfSeq: 2 } } }
+  assert.equal(projectionNeedsWarm({}, {}, 5, projections), false)
+})
