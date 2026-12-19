@@ -210,7 +210,7 @@ export interface Config {
   requestTimeoutMs?: number
   /** 是否注册本机环境事实工具（默认开）；关闭后设备切换提示也关闭。 */
   envTool?: boolean
-  /** 环境工具探测的工具链命令白名单；默认 node/npm/pnpm/git/python/uv。 */
+  /** 环境工具探测的工具链命令白名单；默认见 `DEFAULT_TOOLCHAIN_COMMANDS`。 */
   toolchainCommands?: string[]
   /** 手工维护的工具链（用于不在 PATH 里的工具）；同名时优先于自动探测。 */
   toolchainAuthored?: {
@@ -443,7 +443,7 @@ export function apply(ctx: Context, config: Config): void {
     for (const item of value) {
       if (typeof item !== 'string') continue
       const name = item.trim()
-      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/u.test(name) || seen.has(name)) continue
+      if (!/^[A-Za-z0-9][A-Za-z0-9._+-]{0,39}$/u.test(name) || seen.has(name)) continue
       seen.add(name)
     }
     return seen.size === 0 ? fallback : [...seen]
@@ -1372,7 +1372,7 @@ export function apply(ctx: Context, config: Config): void {
       const name = input.name.trim()
       const path = input.path.trim()
       const version = input.version?.trim() ?? ''
-      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/u.test(name)) throw new Error('工具名称不合法')
+      if (!/^[A-Za-z0-9][A-Za-z0-9._+-]{0,39}$/u.test(name)) throw new Error('工具名称不合法')
       if (path === '' || path.length > 1024) throw new Error('工具路径为空或过长')
       const lower = name.toLowerCase()
       const next = toolchainAuthored.filter((entry) => entry.name.toLowerCase() !== lower)
@@ -1391,7 +1391,7 @@ export function apply(ctx: Context, config: Config): void {
       const next: string[] = []
       for (const item of commands) {
         const name = item.trim()
-        if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/u.test(name) || seen.has(name)) continue
+        if (!/^[A-Za-z0-9][A-Za-z0-9._+-]{0,39}$/u.test(name) || seen.has(name)) continue
         seen.add(name)
         next.push(name)
       }

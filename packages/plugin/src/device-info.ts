@@ -81,7 +81,24 @@ export interface EnvironmentFacts {
 }
 
 /** 默认探测的命令；插件配置可覆盖。 */
-export const DEFAULT_TOOLCHAIN_COMMANDS = ['node', 'npm', 'pnpm', 'git', 'python', 'uv'] as const
+export const DEFAULT_TOOLCHAIN_COMMANDS = [
+  'node',
+  'npm',
+  'pnpm',
+  'git',
+  'python',
+  'uv',
+  'dotnet',
+  'java',
+  'javac',
+  'mvn',
+  'go',
+  'rustc',
+  'cargo',
+  'gcc',
+  'g++',
+  'cmake',
+] as const
 
 /** 当前插件验证与写入的 DSH 会话格式代际。 */
 export const DSH_SESSION_FORMAT_VERSION = 4
@@ -139,7 +156,7 @@ const TOOLCHAIN_TTL_MS = 10 * 60 * 1000
 const TOOLCHAIN_TRANSIENT_RETRY_MS = 30 * 1000
 const PROBE_TIMEOUT_MS = 3_000
 const PROBE_CONCURRENCY = 2
-const SAFE_COMMAND_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/u
+const SAFE_COMMAND_NAME = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,39}$/u
 const MAX_AUTHORED_TOOLCHAIN = 32
 
 /**
@@ -436,17 +453,18 @@ async function probeTool(
   sandboxPolicy?: unknown,
 ): Promise<{ readonly fact?: ToolchainFact; readonly error?: string }> {
   let policy = sandboxPolicy
-  let versionProbe = await runShell(shell, `${name} --version`, signal, workdir, policy)
+  const versionCommand = versionCommandFor(name)
+  let versionProbe = await runShell(shell, versionCommand, signal, workdir, policy)
   // Windows ACL runner 在 workspace 包含 temp 时无法启动；工具链探测是固定的
   // 只读命令，按错误提示改用 danger-full-access 重试，避免整个工具链不可用。
   if (versionProbe.output === undefined && isSandboxUnavailable(versionProbe.error) && signal?.aborted !== true) {
     policy = unrestrictedPolicy(sandboxPolicy)
-    versionProbe = await runShell(shell, `${name} --version`, signal, workdir, policy)
+    versionProbe = await runShell(shell, versionCommand, signal, workdir, policy)
   }
   // Windows 上 npm 经 pwsh shim 启动可能超过 1.5s；单次超时会静默丢工具，
   // 因此失败后再给一次机会（不存在的命令会稳定失败，不会拖长成功路径）。
   if (versionProbe.output === undefined && signal?.aborted !== true) {
-    versionProbe = await runShell(shell, `${name} --version`, signal, workdir, policy)
+    versionProbe = await runShell(shell, versionCommand, signal, workdir, policy)
   }
   if (versionProbe.output === undefined) {
     return { error: `${name}: ${versionProbe.error ?? '没有输出'}` }
@@ -455,7 +473,10 @@ async function probeTool(
   if (rawVersion === undefined) return { error: `${name}: 版本输出为空` }
   // `git --version` 输出 "git version 2.55"，`python --version` 输出 "Python 3.14"；
   // 去掉重复的命令名前缀，`version` 字段只保留版本本身。
-  const version = rawVersion.replace(new RegExp(`^${name}(?:\\s+version)?\\s+`, 'iu'), '') || rawVersion
+  const version = rawVersion.replace(
+    new RegExp(`^${escapeRegExp(name)}(?:\\s+version)?\\s+`, 'iu'),
+    '',
+  ) || rawVersion
   const pathProbe = await runShell(shell, executablePathCommand(name), signal, workdir, policy)
   const executable = pathProbe.output === undefined ? undefined : firstLine(pathProbe.output, 300)
   return {
@@ -468,13 +489,36 @@ async function probeTool(
   }
 }
 
+/**
+ * 取工具链的版本查询命令。
+ *
+ * 大多数工具支持 `--version`；Go 用子命令，Java 8 及以后兼容 `-version`。
+ * @param name - 已通过白名单校验的命令名。
+ * @returns 固定版本查询命令。
+ */
+function versionCommandFor(name: string): string {
+  const lower = name.toLowerCase()
+  if (lower === 'go') return `${name} version`
+  if (lower === 'java' || lower === 'javac') return `${name} -version`
+  return `${name} --version`
+}
+
+/**
+ * 把命令名转成正则字面量，供版本前缀剥离使用。
+ * @param value - 命令名。
+ * @returns 转义后的正则文本。
+ */
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+}
+
 /** Windows ACL 后端不可用时的错误特征；只用于固定只读探测的降级重试。 */
 function isSandboxUnavailable(error: string | undefined): boolean {
   return error !== undefined && /no sandbox backend is usable|windows-acl-run|sandbox mode .*is requested|refusing to run the command unconfined/iu.test(error)
 }
 
 /**
- * 构造探测用的无约束策略；只用于固定 `--version` / 路径查询命令。
+ * 构造探测用的无约束策略；只用于固定版本查询 / 路径查询命令。
  * @param policy - 调用方会话解析出的策略。
  * @returns 保留工作区/会话信息的 danger-full-access 策略。
  */

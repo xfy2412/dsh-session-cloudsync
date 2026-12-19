@@ -441,14 +441,14 @@ note_read   { id } → { note, thread: [...] }
 （`ctx.tools.get()` 探测 + 注册 try/catch）；全部被占用时只告警，不注册工具、也不注入切换提示，
 提示文案里的工具名始终取实际注册成功的那个。代价是占用 `get_env` 这类通用名会让后加载的同名插件注册
 失败——这是选名顺序的已知取舍。插件配置 `envTool`（默认开）关闭工具与提示；`toolchainCommands`
-覆盖探测白名单（默认 node/npm/pnpm/git/python/uv）。
+覆盖探测白名单（默认 node/npm/pnpm/git/python/uv/dotnet/java/javac/mvn/go/rustc/cargo/gcc/g++/cmake）。
 
 工具只读本机、不发网络请求（工具链探测走宿主 `ctx.shell`，受执行器超时/沙箱约束），输出：设备名/设备 id、
 OS/arch/release、DSH 版本与 profile、Node、会话格式版本、工具链版本与路径、本机工作区映射。
 
 工具链分两源：
 
-- `auto`：按 `toolchainCommands` 白名单（默认 node/npm/pnpm/git/python/uv）从 PATH 探测；
+- `auto`：按 `toolchainCommands` 白名单（默认 node/npm/pnpm/git/python/uv/dotnet/java/javac/mvn/go/rustc/cargo/gcc/g++/cmake）从 PATH 探测；
 - `authored`：本机 config 的 `toolchainAuthored` 手工条目，用于不在 PATH 里的工具，形如
   `{ name, path, version? }`。同名时 `authored` 优先，自动探测跳过该名字；`path` 不执行，
   `version` 手填，缺失时显示 `unknown`。
@@ -665,8 +665,8 @@ base64url(HMAC-SHA256(vaultKey, "workspace|" + canonicalWorkspacePath)).slice(0,
 
 沿用既有 L2 设计：
 
-- `auto`：按配置的允许列表采集（node、npm、pnpm、git、python、uv 等），
-  只执行带超时的 `--version` / `which` 类调用，不拼 shell，不读环境变量值；
+- `auto`：按配置的允许列表采集（node、npm、pnpm、git、python、uv、dotnet、java、javac、mvn、go、rustc、cargo、gcc、g++、cmake），
+  只执行带超时的版本查询与可执行路径查询（不同工具使用各自的版本参数），不拼 shell，不读环境变量值；
 - `authored`：本机 config 的 `toolchainAuthored: [{name, path, version?}]`，用于不在 PATH 里的工具；
   `path` 不执行、`version` 手填，自动探测跳过同名命令；
 - 自动刷新不得覆盖 `authored`；同名渲染时 `authored` 优先并标 `[authored]`；

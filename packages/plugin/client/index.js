@@ -30,8 +30,8 @@ window.__ModuleLoader__.load({
       { ms: 60000, label: '1 分钟' },
       { ms: 300000, label: '5 分钟' },
     ]
-    var DEFAULT_TOOLCHAIN_COMMANDS = ['node', 'npm', 'pnpm', 'git', 'python', 'uv']
-    var TOOLCHAIN_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/
+    var DEFAULT_TOOLCHAIN_COMMANDS = ['node', 'npm', 'pnpm', 'git', 'python', 'uv', 'dotnet', 'java', 'javac', 'mvn', 'go', 'rustc', 'cargo', 'gcc', 'g++', 'cmake']
+    var TOOLCHAIN_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,39}$/
 
     /** 与宿主 sanitizeAuthoredToolchain 保持同一套约束；错误抛给设置页显示。 */
     function normalizeAuthoredToolchain(value) {

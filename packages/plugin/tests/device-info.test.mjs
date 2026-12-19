@@ -3,7 +3,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { DeviceIdentityCache, LocalEnvironment, detectDshVersion, sanitizeAuthoredToolchain } from '../src/device-info.ts'
+import {
+  DEFAULT_TOOLCHAIN_COMMANDS,
+  DeviceIdentityCache,
+  LocalEnvironment,
+  detectDshVersion,
+  sanitizeAuthoredToolchain,
+} from '../src/device-info.ts'
 
 /** 造一个返回固定 JSON 的假 fetch。 */
 function fakeFetch(payload, status = 200) {
@@ -55,6 +61,37 @@ function environmentOf(overrides = {}) {
     },
   }
 }
+
+test('默认工具链：包含本机常见的其他语言工具链，并允许 g++ 这类命令名', () => {
+  for (const name of ['dotnet', 'java', 'javac', 'mvn', 'go', 'rustc', 'cargo', 'gcc', 'g++', 'cmake']) {
+    assert.ok(DEFAULT_TOOLCHAIN_COMMANDS.includes(name), `默认工具链包含 ${name}`)
+  }
+  assert.deepEqual(
+    sanitizeAuthoredToolchain([{ name: 'g++', path: 'C:/mingw/bin/g++.exe' }]).map((entry) => entry.name),
+    ['g++'],
+  )
+})
+
+test('工具链：Go 使用 version 子命令，Java 使用 -version，g++ 名字可安全解析版本', async () => {
+  const shell = fakeShell((command) => {
+    if (command === 'go version') return { stdout: 'go version go1.27.1 windows/amd64\n' }
+    if (command === 'java -version') return { exitCode: 0, stderr: 'openjdk version "25.0.3"\n' }
+    if (command === 'g++ --version') return { stdout: 'g++ 15.2.0\n' }
+    if (command.includes('Get-Command') || command.startsWith('command -v')) {
+      return { stdout: '/usr/bin/tool\n' }
+    }
+    return { exitCode: 1, stderr: `unexpected command: ${command}` }
+  })
+  const { options } = environmentOf({ shell: () => shell, commands: () => ['go', 'java', 'g++'] })
+  const facts = await new LocalEnvironment(options).facts()
+  assert.ok(shell.commands.includes('go version'))
+  assert.ok(shell.commands.includes('java -version'))
+  assert.ok(shell.commands.includes('g++ --version'))
+  assert.deepEqual(facts.toolchain.map((tool) => tool.name), ['go', 'java', 'g++'])
+  assert.equal(facts.toolchain[0].version, 'go1.27.1 windows/amd64')
+  assert.equal(facts.toolchain[1].version, 'openjdk version "25.0.3"')
+  assert.equal(facts.toolchain[2].version, '15.2.0')
+})
 
 test('设备身份：配置名优先，服务端 label 兜底；TTL 与 token 变化会让缓存失效', async () => {
   let token = 'token-a'
