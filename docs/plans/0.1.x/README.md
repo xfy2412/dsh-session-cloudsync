@@ -6,6 +6,7 @@
 ## 范围
 
 - 请求瘦身：会话变更发现、单会话摘要/批次分页、批量 manifest、公开服务请求约束；
+- 请求节奏：同轮去重、批量读取、客户端并发上限和速率控制；
 - 增量前缀校验：receipt v2、按需拉取批次、`/chain` / `/chain-digests`；
 - 旧服务端回退：新插件遇到缺少 capability 的服务端时，回到快照 + 摘要 + 批次/完整 manifest 路径；
 - 旧客户端兼容：0.1.8 及更早插件不调用新接口，看到的旧接口形状不变。
@@ -24,6 +25,8 @@
 
 - [REQUEST-BUDGET](REQUEST-BUDGET.md)：会话变更发现、快照衔接、批量 manifest、请求约束与实施顺序。
 - [INCREMENTAL-VERIFY](INCREMENTAL-VERIFY.md)：receipt v2、增量共享前缀校验与 chain 接口。
+- [BASELINE-2026-12-19](BASELINE-2026-12-19.md)：单设备全量同步的 WAF 访问日志基线。
+- [实施顺序](../IMPLEMENTATION-ORDER.md)：0.1.x 与 0.2.0 的阶段、依赖和门禁。
 
 ## 兼容约定
 

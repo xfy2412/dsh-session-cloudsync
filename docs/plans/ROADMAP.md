@@ -21,7 +21,7 @@ M0 免重启 ingest → M1 shared 基础 → M2 自部署服务端 → M3 插件
 | **附件索引补传** | 历史 `no-index` 附件的自愈与底栏附件面板 | 🟡 首版已实现，待 GUI 回归：底栏本地 seq/tail 改官方事件源、移除 2 秒轮询；附件面板按需查询；下一次真实事件帧顺带历史索引（插件侧，无服务端改动）；见 [SESSION-BAR-ATTACHMENT-BACKFILL.md](SESSION-BAR-ATTACHMENT-BACKFILL.md) |
 | **M5** | 公共多租户公益服 | ❌ 不在当前范围；独立 package/仓库，只共享插件对接协议 |
 
-> **当前优先级**：V3 可发布部分、V4 工具链与 L3 笔记首版已完成；附件索引补传与底栏重构首版已实现，等待 GUI 回归。下一步按 [0.1.x 计划](0.1.x/README.md) 做兼容的协议瘦身；盒子、keybox、独立附件索引和 workspace 语义切换按 [0.2.0 计划](0.2.0/README.md) 推进，`/v3` 与旧客户端切除留到 0.2.0 实施前决定。
+> **当前优先级**：V3 可发布部分、V4 工具链与 L3 笔记首版已完成；附件索引补传与底栏重构首版已实现，等待 GUI 回归。下一步按 [实施顺序](IMPLEMENTATION-ORDER.md) 推进 [0.1.x 计划](0.1.x/README.md) 的兼容协议瘦身；盒子、keybox、独立附件索引和 workspace 语义切换按 [0.2.0 计划](0.2.0/README.md) 推进，`/v3` 与旧客户端切除留到 0.2.0 实施前决定。
 >
 > **0.1.8 已发布**：跨设备插件版本同步（设备快照、版本矩阵、registry 最新/图标）、本机环境工具
 > （`get_env` → `this_env` → `dscs_env`）、`authored` 工具链、设备切换提示、租约错误文案规范化、
@@ -43,6 +43,8 @@ M0 免重启 ingest → M1 shared 基础 → M2 自部署服务端 → M3 插件
 - [SESSION-RECOVERY-BATCH-A.md](SESSION-RECOVERY-BATCH-A.md)：0.1.x 会话救援批次：恢复接受远端、仅本地继续、统一详情卡片、本地附件预检。
 - [0.1.x 计划](0.1.x/README.md)：请求瘦身、会话变更发现、批量 manifest 与增量前缀校验（兼容 v2）。
 - [0.2.0 计划](0.2.0/README.md)：账号盒子、keybox/迁移、独立附件索引与 workspace/Vault 语义切换。
+- [实施顺序](IMPLEMENTATION-ORDER.md)：0.1.x → 0.2.0 的阶段、依赖和门禁。
+- [0.1.x 请求基线](0.1.x/BASELINE-2026-12-19.md)：单设备全量同步的 WAF 访问日志基线（脱敏）。
 - [0.2.0-STATE-REFACTOR.md](0.2.0-STATE-REFACTOR.md)：0.2.0 会话 relation/execution 状态重构。
 - [ATTACHMENT-SYNC-DESIGN.md](ATTACHMENT-SYNC-DESIGN.md)：附件同步、索引与修复设计。
 - [CWD.md](../architecture/CWD.md)：header canonical、事件 raw、接收端 cwd 修正。
