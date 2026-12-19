@@ -1,8 +1,9 @@
 # 协议（v2-only）
 
-> 状态（2026-11-11）：服务端 v2-only；插件走 v2 路径、幂等 append、批量 blob 与 zstd 写入。
+> 状态（2026-12-19）：服务端 0.1.6、插件 0.1.8；服务端 v2-only，插件走 v2 路径、幂等 append、批量 blob 与 zstd 写入。
 > `PROTOCOL_VERSION = 3`，设备 API 只有 `/v2/*`，旧的 `/v1/*` 已全部移除。
-> 变更流 `/v2/changes` 已从服务端移除；历史设计见 [CURSOR-HISTORY](../plans/CURSOR-HISTORY.md)。
+> 变更流 `/v2/changes` 已从服务端移除；历史设计见 [CURSOR-HISTORY](../legacy/plans/CURSOR-HISTORY.md)；
+> 0.1.x 计划以 capability 重新引入会话变更发现（尚未实现，见 [0.1.x 请求预算](../plans/0.1.x/REQUEST-BUDGET.md)）。
 > 旧插件请求任何 `/v1/*` 都会得到 404；这是 0.1.0 的破坏性变更。
 >
 > 管理台（`/admin/*`）和初始化向导（`/setup/*`）不属于设备 API，仍然保留。
@@ -35,7 +36,7 @@ GET /health
 {
   "ok": true,
   "server": {
-    "version": "0.1.5",
+    "version": "0.1.6",
     "apiVersions": [2],
     "protocols": [3],
     "schemaVersion": 6,
@@ -90,8 +91,6 @@ GET /health
 | GET | `/v2/blobs/:sha256` | 下载单个密文 blob |
 | POST | `/v2/blobs/batch` | 批量上传密文 blob |
 | POST | `/v2/blobs/batch/read` | 批量下载密文 blob |
-
-设备对象含可选 `color`（`#rrggbb`），由服务端在创建时分配并持久化；改名不变，管理台历史与热力图共用。
 | POST | `/v2/sync/lease` | 申请/续租全局单写者租约 |
 | DELETE | `/v2/sync/lease` | 释放全局租约 |
 | GET | `/v2/sessions` | 全量会话快照（keyset 分页） |
@@ -103,9 +102,9 @@ GET /health
 | POST/DELETE | `/v2/vault/lease` | Vault writer 租约 |
 | POST | `/v2/vault/append` | 追加 Vault 记录索引 |
 | GET | `/v2/vault/cursor` | Vault 记录 cursor |
-设备对象含可选 `color`（`#rrggbb`），由服务端在创建时分配并持久化；改名不变，管理台历史与热力图共用。
-
 | GET | `/v2/vault/stream/:writer` | 某 writer 的 Vault 记录索引 |
+
+设备对象含可选 `color`（`#rrggbb`），由服务端在创建时分配并持久化；改名不变，管理台历史与热力图共用。
 
 ## 会话快照
 
@@ -147,6 +146,8 @@ GET /v2/sessions?cursor=<opaque>&limit=200&includeDeleted=1
 - 快照按 `sessionId` keyset 分页，不再用全局 revision 当页游标；`limit` 默认 200、上限 1000。
 - 摘要字段来自 `V2SessionSummary`（`packages/server/src/sessions.ts:429-455`）：`workspaceKey`、`parentSession`、`origin`、
   `delegationDepth` 在缺失时为 `null`（不是省略）。
+- `headChainHash`：manifest 最后一帧的 `chainHash`，也就是尾批（只有 header 时是 header 帧）的**明文规范 JSON sha256**；它不是整条 manifest 的摘要。
+- `manifestDigest`：整份 manifest 的内容摘要（不含可变的 `updatedAt`），用于 ETag 和整体比较。
 - `compression`：`none` / `zstd` / `mixed`。
 - `storedBytes`：本会话所有封帧的密文字节总和。
 
@@ -154,7 +155,8 @@ GET /v2/sessions?cursor=<opaque>&limit=200&includeDeleted=1
 - 重置后的会话没有行，客户端会看到"远端没有"，由 `session_resets` 闸门决定谁能重建。
 
 > 变更流 `/v2/changes` 与 revision/墓碑游标已在服务端移除；历史设计与失败原因见
-> [CURSOR-HISTORY](../plans/CURSOR-HISTORY.md)。
+> [CURSOR-HISTORY](../legacy/plans/CURSOR-HISTORY.md)。0.1.x 的新变更发现是带
+> capability 门控的增量能力，不恢复旧游标语义。
 
 ### 摘要与条件请求
 
@@ -339,7 +341,7 @@ GET  /v2/blobs/:sha256
 
 ## Vault
 
-Vault 的设备台账与工作区 profile（L3 笔记尚未实现）使用 `/v2/vault/*`；blob 上传/下载复用
+Vault 的设备台账、工作区 profile 与 L3 agent 笔记使用 `/v2/vault/*`；blob 上传/下载复用
 `/v2/blobs` 或 `/v2/blobs/batch*`，`kind=vault`。记录格式、writer 租约与 cursor
 语义见 [VAULT.md](../sync/VAULT.md)。
 
@@ -349,14 +351,18 @@ Vault 的设备台账与工作区 profile（L3 笔记尚未实现）使用 `/v2/
 
 ## 数据库与兼容
 
-- SQLite `user_version = 4`（`SERVER_SCHEMA_VERSION`，`packages/server/src/db.ts:22`）。
+- SQLite `user_version = 6`（`SERVER_SCHEMA_VERSION`，`packages/server/src/db.ts:22`）。
 - v2 → v3：新增 `vault_records`；租约是 60 秒瞬时状态，按需重建。
 - v3 → v4：新增 `append_requests`、`sessions.compression`、`sessions.stored_bytes`；
   迁移前生成 `db.sqlite.bak-v<旧版本>-*` 备份，不删除会话/墓碑/设备/Vault。
+- v4 → v5：新增 `sessions.purged_at`、`session_resets`（含 `workspace_key`）；审计表 `audit_events` 在同一代加入。
+  迁移前同样备份，不删除已有数据。
+- v5 → v6：新增 `session_events`（从 `append_requests` 一次性回填）和 `devices.color`（给旧设备补色）；
+  迁移前同样备份，不删除已有数据。
 - v2 → v4 也保留会话/墓碑等数据；旧租约视为瞬时状态重建。
 - 服务端不保存明文；没有 rewrite/重压缩接口。
 - 0.0.1 的数据库可以原地迁移，但 **0.0.x 插件不能继续用**：它只请求 `/v1/*`，
-  会得到 404。升级服务端必须同时升级插件（当前 0.1.4）。
+  会得到 404。升级服务端必须同时升级插件（当前 0.1.8）。
 - （历史）若从 0.1.0 降级到 0.0.1，旧服务端会拒绝 schema 4；需恢复迁移前备份。
 
 ## 不变量
@@ -416,18 +422,28 @@ HTTP 映射：
 | `POST /api/session-cloudsync/sync` | 无 body 或 `{}` 时跑整轮；`{sessionId, direction:"push"\|"pull"}` 时只跑一个会话（推送需全局写租约，未持有时返回 `code:"lease-held"`；不在同步范围返回 `not-in-scope`；上一轮未结束返回 `already-running`、退避中返回 `backoff`） |
 | `POST /api/session-cloudsync/session-scope` | `{sessionId, enabled, choice?}` 改上传白名单（等价于设置页 `syncSessionIds`）；工作区未绑定时返回 `{status:"needs-binding", key, path, candidates, willCreateNew}`，带 `choice:"create"` 或远端 `workspaceKey` 再调一次才写入；另可能返回 `done`/`unmapped`/`error` |
 | `GET /api/session-cloudsync/events` | 状态 SSE；首帧全量快照，之后按状态版本合并 |
-| `GET /api/session-cloudsync/attachments/local-status?sessionId=` | 只读本机会话日志引用的附件是否存在；不请求服务器，不下载附件 |
-| `POST /api/session-cloudsync/attachments/repair` | `{sessionId}`：扫描本地事件引用的附件，把缺失的从服务端索引补齐；返回 `{scanned, missing, downloaded, failed:[{attachmentId, reason}]}`，幂等 |
-| `POST /api/session-cloudsync/cwd` | `{sessionId, action:"fix"\|"skip"}`：`fix` 在持全局租约时追加修正并推送（否则 `status:"lease-held"`），`skip` 直接按远端 cwd 挂载并清 pending |
-| `POST /api/session-cloudsync/blocked` | `{sessionId, action:"ignore"\|"restore", createdAt, formatVersion}`：分叉会话的人工决定；`ignore` 保留本机并停止同步，缺生命周期字段返回 `400` |
-| `POST /api/session-cloudsync/replace` | 生成"远端覆盖本地"的停机脚本（只生成不执行） |
-| `POST /api/session-cloudsync/workspaces/bind` | 一次性 `workspaceKey → localPath` 绑定 |
-| `GET /api/session-cloudsync/workspaces` | 同步列表：工作区、会话计数、绑定与未映射远端工作区（`SyncWorkspaceList`） |
 | `GET /api/session-cloudsync/config` | 设置页/首启共用的单一快照：`setup` + `status` + `workspaces` + `selection`（`schemaVersion: 2`） |
 | `GET /api/session-cloudsync/setup` | 非敏感配置（服务端地址、设备名、白名单、自动同步开关、凭据来源），不回传 token/口令 |
 | `GET /api/session-cloudsync/agreement` | 使用协议正文、sha256 与生效日期 |
 | `GET /api/session-cloudsync/perf` | 进程内最近若干次性能采集快照 |
 | `POST /api/session-cloudsync/test` | `{serverUrl}` 探活；不读配置、不带 token |
+| `POST /api/session-cloudsync/probe` | `{serverUrl, token?}` 连接探测并返回服务端信息；token 缺省回退已保存凭据 |
+| `POST /api/session-cloudsync/verify-passphrase` | `{serverUrl, token?, passphrase}` 用远端封帧验证同步口令；token 缺省回退已保存凭据 |
+| `GET /api/session-cloudsync/workspaces` | 同步列表：工作区、会话计数、绑定与未映射远端工作区（`SyncWorkspaceList`） |
+| `POST /api/session-cloudsync/workspaces/bind` | 一次性 `workspaceKey → localPath` 绑定 |
+| `POST /api/session-cloudsync/workspaces/resolve` | `{path}` 解析本地路径到 DSH workspace |
+| `POST /api/session-cloudsync/workspaces/create` | `{path, title?}` 创建本地 DSH workspace |
+| `POST /api/session-cloudsync/directory/pick` | 打开宿主目录选择器 |
+| `GET /api/session-cloudsync/plugin-versions` | 设备插件版本矩阵与 registry 最新版本 |
+| `POST /api/session-cloudsync/plugin-versions/apply` | `{items:[{name, version, action:"install"\|"update"}]}` 用户确认后执行插件安装/升级 |
+| `GET/POST /api/session-cloudsync/notes` | 读取/写入/删除会话 agent 笔记；GET 带 `sessionId`，POST 含 `storage`/`scope`/`text` 或 `action:"delete"` |
+| `GET /api/session-cloudsync/toolchain` | 本机工具链/环境事实；`refresh=1` 强制刷新，不上行 Vault |
+| `GET /api/session-cloudsync/attachments/status?sessionId=` | 本机/远端附件对账统计，不下载附件正文 |
+| `GET /api/session-cloudsync/attachments/local-status?sessionId=` | 只读本机会话日志引用的附件是否存在；不请求服务器，不下载附件 |
+| `POST /api/session-cloudsync/attachments/repair` | `{sessionId}`：扫描本地事件引用的附件，把缺失的从服务端索引补齐；返回 `{scanned, missing, downloaded, failed:[{attachmentId, reason}]}`，幂等 |
+| `POST /api/session-cloudsync/cwd` | `{sessionId, action:"fix"\|"skip"}`：`fix` 在持全局租约时追加修正并推送（否则 `status:"lease-held"`）；`skip` 按远端 cwd 导入（界面「仍然导入」）并清 pending |
+| `POST /api/session-cloudsync/blocked` | `{sessionId, action:"ignore"\|"restore", createdAt, formatVersion}`：分叉会话的人工决定；`ignore` 保留本机并停止同步，缺生命周期字段返回 `400` |
+| `POST /api/session-cloudsync/replace` | 生成"远端覆盖本地"的停机脚本（只生成不执行） |
 
 - 响应同样是 `{ok:true,value}` / `{ok:false,error}`；`session-status` 在会话不在同步范围时 `value` 缺省（只有 `{"ok":true}`）。
-- 路由只经 `ctx.connection.fetch` 注册、继承 DSH Web 的 owner 鉴权，不额外发 token（`packages/plugin/src/host-api.ts:1-8,126-408`）。
+- 路由只经 `ctx.connection.fetch` 注册、继承 DSH Web 的 owner 鉴权，不额外发 token（`packages/plugin/src/host-api.ts:1-8,214-764`）。

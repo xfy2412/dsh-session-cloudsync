@@ -1,11 +1,15 @@
 # Agent 提示词：cwd 与同步可移植性
 
-> 状态：**设计稿，未实现**（2026-10-21；2026-11-10 对代码核对：插件暂无 `systemPrompt`
-> 注入、无对应设置开关，见第 4 节）。
+> 状态：**历史存档**（2026-12-19 归档）。原为设计稿、未实现（2026-10-21；
+> 2026-11-10 对代码核对：插件暂无 `systemPrompt` 注入、无对应设置开关，见第 4 节）；
+> 归档时仍未实现。当前设备切换/笔记注入走 `agent/pre-step`，见
+> [DESIGN](../../architecture/DESIGN.md)。
+>
+> 原文：
 > 目标：减少 agent 主动把会话 cwd 切到工作区外，降低 `nonPortable` 会话数量；
 > **不是**限制 agent 访问工作区外文件，也**不是**安全边界。
-> 相关：[CWD.md](../architecture/CWD.md)、[RECONCILE.md](../sync/RECONCILE.md)、[GLOSSARY.md](GLOSSARY.md)；
-> cwd 警告与修正的界面流程见 [OPERATIONS.md](OPERATIONS.md)。
+> 相关：[CWD.md](../../architecture/CWD.md)、[RECONCILE.md](../../sync/RECONCILE.md)、[GLOSSARY.md](../../guides/GLOSSARY.md)；
+> cwd 警告与修正的界面流程见 [OPERATIONS.md](../../guides/OPERATIONS.md)。
 
 ## 1. 为什么要提示
 

@@ -1,6 +1,6 @@
 # 术语表
 
-> 状态：约定文档（2026-10-21）。
+> 状态：约定文档（2026-10-21；2026-12-19 按插件 0.1.8 校正）。
 > 本文只解释词义，不是协议规范；冲突时以 [RECONCILE.md](../sync/RECONCILE.md)、
 > [CWD.md](../architecture/CWD.md)、[VAULT.md](../sync/VAULT.md)、[PROTOCOL.md](../architecture/PROTOCOL.md) 为准。
 
@@ -74,7 +74,8 @@ sessionId + createdAt + formatVersion
 | **batch / 批次** | 一段连续事件，默认上限 50 个事件或 256 KiB；同步的传输单位 |
 | **seq** | 事件序号，从 0 开始连续 |
 | **lastSeq** | 会话最后一条事件的 seq；同步比较的基础 |
-| **chainHash** | 一个批次 **raw** 事件的稳定 JSON sha256；判断两边批次是否相同 |
+| **chainHash** | 一帧明文（header 的规范 JSON，或一批 raw 事件的规范 JSON）的 sha256；压缩后不变；判断两边帧是否相同 |
+| **headChainHash** | 会话 manifest 最后一帧的 `chainHash`；通常是最新事件批次的哈希，只有 header 时是 header 的哈希；不是整条 manifest 的摘要 |
 | **sealed header** | 加密后的会话头 |
 | **sealed batch** | 加密后的事件批次 |
 | **blob** | 服务端保存的密文对象，按 `blobSha256` 寻址 |
@@ -109,11 +110,11 @@ sessionId + createdAt + formatVersion
 | **workspace / 工作区** | DSH 中承载会话的项目目录实体 |
 | **pathKey** | `HMAC(vaultKey, "workspace|" + canonicalWorkspacePath)`；本机工作区派生的 opaque key |
 | **workspaceKey** | 逻辑工作区 key；远端会话携带，用于找本地落点 |
-| **workspace/profile** | 远端逻辑工作区的加密可读名记录（label 等）；不等于本机绑定 |
+| **workspace/profile** | 远端逻辑工作区的加密可读名记录（label 等，可带来源 path 提示）；不等于本机绑定 |
 | **binding / 绑定** | 本机的 `workspaceKey → localPath` 映射；首次确认后不可改绑 |
 | **alias binding / 别名绑定** | `workspaceKey != pathKey` 的绑定；以后从该本机路径推送时复用远端 key |
 | **nonPortable** | 当前/最后 cwd 在工作区外；本地警告，保留原值，不映射到根 |
-| **syncSessionIds / 会话白名单** | 本机显式选中参与同步的根会话 id；空数组 = 不选任何会话，子代理跟随根；新会话不会自动进入白名单 |
+| **syncSessionIds / 会话白名单** | 本机显式选中参与同步的根会话 id；空数组 = 不选任何会话，子代理跟随根；本机新会话不会自动加入，但首次成功拉取的根会话会自动补入 |
 | **pull target / 拉取落点** | 远端会话最终写入哪个本地工作区；由工作区绑定解析 |
 
 ## 5. 对账流程
@@ -159,7 +160,7 @@ sessionId + createdAt + formatVersion
 | **keyId** | 密钥标识，支持轮换 |
 | **HKDF** | 从主密钥派生用途分离的子密钥 |
 | **sealed envelope** | 密文封装格式；包含版本、keyId、nonce、密文等 |
-| **revision** | 服务端 cursor 的单调版本号 |
+| **revision** | 服务端单调版本号，用于会话快照/摘要和后台发现排序；与事件 `seq`、旧 changes 游标分离 |
 | **protocol version** | `/v2` 设备 API 的协议版本（`PROTOCOL_VERSION=3`）；与 DSH 会话格式代际不同 |
 
 ## 8. 设备与层级
@@ -186,8 +187,8 @@ sessionId + createdAt + formatVersion
 
 | 术语 | 说明 |
 |---|---|
-| **同步气泡** | 顶部常驻入口；本轮任务表、进度带（本机 ↔ 服务端）与「立即同步」 |
-| **底部会话状态条** | `shell.bottom` 上跟随当前会话的状态条；本地/远端末序号、差值细条、单会话推送、上传开关、详情、收起 |
-| **行标记** | 侧栏会话行前的 `↑` / `↓` / `!` / 闪烁点，表示正在上传/下载/需要处理/等待 |
+| **同步气泡** | 顶部常驻入口；本轮任务表、进度带（本机 ↔ 服务端）、「立即同步」与「设置」 |
+| **底部会话状态条** | `shell.bottom` 上跟随当前会话的状态条；本地/远端末序号、差值细条、单会话推送、上传开关、附件面板、详情弹窗、收起 |
+| **行标记** | 侧栏会话行前显示 `↑` / `↓` / `!` / `…` / `↻`，分别表示正在上传/下载/需要处理/应用云端写入/未闭合尾巴或安全边界落后 |
 | **远端领先** | 本机落后于远端。会话已打开时写句柄被 DSH 占用，本机无法拉取，只能关闭会话后再同步 |
 | **空闲文案** | 气泡任务列表为空时显示的一句话；每次列表清空换一句，纯本地 |

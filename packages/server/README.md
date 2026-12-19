@@ -71,7 +71,7 @@ printf '%s' "$NEW_PASSWORD" | dscs-server admin reset-password --data-dir /var/l
 - 默认只监听 `127.0.0.1`，公网部署请放在 TLS 反代后；
 - 数据目录包含 SQLite、blob 文件与迁移备份，升级前请先备份；
 - 数据库结构版本 6，支持从旧版本自动迁移，迁移前会写本地备份；
-- 0.1.5 不迁移数据库，可直接回滚；旧插件不受影响（附件功能按 `/health` 的 `attachment-index` capability 门控）；
+- 0.1.5 与 0.1.6 不迁移数据库，可直接回滚；旧插件不受影响（附件功能按 `/health` 的 `attachment-index` capability 门控）；
 - 旧的变更流接口已移除；0.1.0 插件不兼容，需要插件 >= 0.1.1；
 - 服务端不持有明文会话内容，只存不透明密文和同步元数据；
 - 已有未压缩会话不会自动压缩；需要清空数据目录后由插件全量重传；

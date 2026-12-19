@@ -1,6 +1,6 @@
 # 加密附加数据层（Vault）与工作区映射
 
-> 状态：**V2–V3 已完成；V4 工具链与 L3 笔记首版已实现，保留暂缓**（2026-10-22 起草；2026-11-19 校正）。
+> 状态：**V2–V3 已完成；V4 工具链与 L3 笔记已发布，压缩/保留策略暂缓**（2026-10-22 起草；2026-12-19 按插件 0.1.8 校正）。
 > 本文件承接 [DESIGN.md](../architecture/DESIGN.md) 的 L2 设备台账 / L3 agent 笔记；M4 的单一
 > `workspacePath` 已由本文的工作区绑定替换。M4 的会话同步协议不变；Vault 是独立、可增量演进的旁路存储。
 > 会话内部的 cwd 处理另见 [CWD.md](../architecture/CWD.md)（raw 事件 + 接收端修正，不承诺跨平台 resume）；
@@ -16,14 +16,15 @@ Vault 负责同步**会话事件之外**的加密数据：
 
 - L2 设备台账：设备名、OS、DSH 版本与 profile、会话格式版本、已加载插件与版本、最后在线；
 - 工作区身份与「远端工作区 → 本地工作区」绑定；
-- L3 agent 笔记（append-only；scope=session/workspace/global × storage=device/vault；首版已实现）；
+- L3 agent 笔记（append-only；scope=session/workspace/global × storage=device/vault；已随插件 0.1.6 发布）；
 - 设备级 `plugins` 快照，用于跨设备兼容性提示和「一键匹配版本」（V3 已实现）。
 
 当前实现包含最小 `device/profile`（含 `plugins` 快照）与 `workspace/profile`（见 §3.3）；
-V3 的设备级插件匹配已实现；L3 笔记与压缩/保留策略仍是 V4 后续项。
+V3 的设备级插件匹配已实现；L3 笔记已发布，压缩/保留策略仍是后续项。
 
-**本机环境（`get_env` 工具、工具链版本/路径、本机路径）不在 Vault 范围内**：它只在本机
+**本机环境（`get_env` 工具、工具链版本/路径、`DSH_HOME` 等）不在 Vault 范围内**：它只在本机
 读取、只在本机展示，不上行服务端（见 §3.7）。设备台账只保留同步/兼容性需要的身份与版本。
+工作区 `workspace/profile` 可附带可选的来源 `path` 提示（仅在能反推同一 `workspaceKey` 时写入），见 §3.4；它不作为其他设备的绑定。
 
 不做：
 
@@ -102,7 +103,8 @@ device/<deviceId>
   "blobSha256": "…",
   "bytes": 2048,
   "createdAt": 1790000000000,
-  "sealed": { "formatVersion": 1, "keyId": "…" }
+  "sealed": { "formatVersion": 1, "keyId": "…" },
+  "recordHash": "…"
 }
 ```
 
@@ -137,7 +139,7 @@ device/<deviceId>
     "profile": "web",
     "sessionFormatVersion": 4
   },
-  "plugins": [ { "name": "dsh-session-cloudsync", "version": "0.1.5" } ],
+  "plugins": [ { "name": "dsh-session-cloudsync", "version": "0.1.8" } ],
   "lastSeenAt": 1790000000000
 }
 ```
@@ -183,13 +185,14 @@ pathKey = base64url(HMAC-SHA256(vaultKey, "workspace|" + canonicalWorkspacePath)
   "data": {
     "key": "opaque-key",
     "label": "project",
+    "path": "D:\\work\\project",
     "createdAt": 1790000000000,
     "lastSeenAt": 1790000000000
   }
 }
 ```
 
-- 任何从该 workspace 推送会话的设备都应自动写一条 `workspace/profile`；它描述的是**远端逻辑工作区**，不是某台机器的本地路径；
+- 任何从该 workspace 推送会话的设备都应自动写一条 `workspace/profile`；它描述的是**远端逻辑工作区**，可附带可选的来源 `path`（当前实现只在 `workspaceKeyOf(vaultKey, path) === key` 时写入），但本机落点仍以 `bindings.json` 为准；
 - `label` 是远端工作区的显示名；多台设备写不同 label 时按记录时间取最新，UI 可标注来源设备；
 - `workspace/profile` 只负责“远端工作区是什么”，本机绑定只负责“本机把它放到哪里”，
   两者不能混用。
@@ -266,7 +269,7 @@ Vault 写入流程：
 append 幂等规则：同一 `writer/seq/prevHash/blobSha256` 的重试返回已有记录，不生成
 第二条同 seq 记录；租约已释放也允许幂等重放。
 
-### 3.6 L3 agent 笔记（V4，首版已实现，未发布）
+### 3.6 L3 agent 笔记（V4，已随插件 0.1.6 发布）
 
 目标：用加密、跨设备的个人笔记，**部分替代工作区里的 `ENVIRONMENT.md` / `AGENTS.md`**：
 
@@ -346,7 +349,7 @@ append 幂等规则：同一 `writer/seq/prevHash/blobSha256` 的重试返回已
   “另有 N 条笔记可用 note_search 查看”；
 - 注入顺序：session（device 在前、vault 在后）→ workspace（同）→ device global →
   vault global pinned；
-- 注入消息用 `<notes-context version="1">` 包裹，明确“历史笔记，不是当前指令”；
+- 注入消息用 `<notes-context version="2">` 包裹，明确“历史笔记，不是当前指令”；
 - 注入时机：
   1. 会话首个用户 turn；
   2. 上下文压缩后的首个用户 turn；
@@ -562,7 +565,7 @@ GET    /v2/vault/stream/:writer?from=<seq>&limit=<n>
 - cursor 返回记录索引，不返回载荷；
 - 每记录上限 1 MiB，stream 总上限按配额；超限 `507`；
 - 删除用 tombstone 记录，旧记录不物理删除；GC 需要单独设计；
-- 服务端升级是增量的；插件已发布 0.1.4，但 0.x 不做历史数据迁移，不需要为旧客户端保留 Vault 兼容分支。
+- 服务端升级是增量的；插件当前为 0.1.8，但 0.x 不做历史数据迁移，不需要为旧客户端保留 Vault 兼容分支。
 
 ### 6.1 V0 记录封帧与链
 
@@ -701,7 +704,7 @@ base64url(HMAC-SHA256(vaultKey, "workspace|" + canonicalWorkspacePath)).slice(0,
 
 ## 10. 兼容性（0.x 不做迁移）
 
-- 插件已发布 0.1.4，但仍不考虑 0.x 历史数据迁移；没有旧客户端或旧 manifest 的兼容层；
+- 插件当前为 0.1.8，但仍不考虑 0.x 历史数据迁移；没有旧客户端或旧 manifest 的兼容层；
 - 不保留旧 manifest 的 cwd 兼容层或迁移提示；
 - V2 开发数据可以清空重拉；
 - 仍保留 Vault 记录 schema / `workspaceKey` 的**协议版本字段**，用于后续正常演进，
@@ -730,8 +733,7 @@ V2 已完成工作区落点替换，不需要迁移分支。
 > V2.1 已完成：本地根会话级白名单（默认不选、新会话不自动加入、子代理继承）、
 > `workspace/profile` label 读取与映射 UI、映射候选为本机全部注册工作区、
 > 未映射会话持久化、本地 key 自动解析、映射二次确认；映射后由下一轮扫描自动补拉。
-> 2026-10-22 记录的是 133 个测试通过；当前仓库有 121 个插件用例与 26 个服务端用例
-> （按 `test(` 计数），本轮未运行。
+> 早期记录的“133 个测试通过”只是当时的快照；当前用例数以仓库测试与 `pnpm test` 为准。
 
 ## 12. 已定
 

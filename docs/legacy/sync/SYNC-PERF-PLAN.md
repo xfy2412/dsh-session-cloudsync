@@ -1,6 +1,10 @@
 # 同步性能重构计划
 
-> 状态：部分实施（2026-10-28）；P0 真实基线与官方 Discussions 仍有效（§4.7）。
+> 状态：**历史存档**（2026-12-19 归档）。原计划写于 2026-10-28；
+> 其中 P1/P2/P3/P7.0 已实现，P4/P5/P6 未做；现行代码请对照仓库源码，
+> 本文只保留当时的基线与推理过程。
+>
+> 原文状态：部分实施（2026-10-28）；P0 真实基线与官方 Discussions 仍有效（§4.7）。
 > 实施进度：P1（线性规划 + 预序列化封帧）、P2（异步 scrypt + masterKey 缓存）与 P3（读取后流水线）已落地；
 > P7.0 的压缩格式、服务端批量 blob 与插件 0.1.0 的批量/压缩写入端均已落地；
 > P4/P5/P6 仍未开始。
@@ -726,7 +730,7 @@ zstd 后               56,037,678 B（4.77x）
 #### 方案 A：append 内联帧（最终未采用）
 
 > 0.1.0 改为“批量 blob 上传 + 普通 append 元数据”，批量格式见
-> [PROTOCOL.md](../architecture/PROTOCOL.md) 的 `/v2/blobs/batch`。
+> [PROTOCOL.md](../../architecture/PROTOCOL.md) 的 `/v2/blobs/batch`。
 > 这样 append 事务不需要同时写 blob，失败处理和幂等更简单。
 
 新增一个请求，携带：
@@ -897,10 +901,10 @@ P7.0 后 sealed 总字节 ≤ 60MB（当前 267MB；DSH 压缩日志 50MB）
 
 ## 12. 参考
 
-- [SEALED-FRAME.md](../architecture/SEALED-FRAME.md)
-- [DESIGN.md](../architecture/DESIGN.md)
-- [SYNC-SAFETY.md](SYNC-SAFETY.md)
-- [PROTOCOL.md](../architecture/PROTOCOL.md)
+- [SEALED-FRAME.md](../../architecture/SEALED-FRAME.md)
+- [DESIGN.md](../../architecture/DESIGN.md)
+- [SYNC-SAFETY.md](../../sync/SYNC-SAFETY.md)
+- [PROTOCOL.md](../../architecture/PROTOCOL.md)
 - 代码：`packages/plugin/src/engine.ts`、`packages/shared/src/batches.ts`、`packages/shared/src/sealed-frame.ts`、`packages/server/src/http.ts`
 - DSH `0.2.1-rc.2` / `0.2.1-rc.3` 官方 API：`@deepseek-ai/dsh-session-persistence` 的 `handle.ts` / `storage-contract.ts`，`dsh-session-persistence-jsonl` 的 `storage.ts` / `index.ts` / `migration-verifier.ts`，`dsh-session-query` 的 `observation.ts`
 - DSH 官方前端：`@deepseek-ai/dsh-api-session-controller` 的 `src/client/sessions/session.ts`（初始页参数/loadOlder）、`src/history.ts`（paginate）、`src/client/transport.ts`（follow 首帧）

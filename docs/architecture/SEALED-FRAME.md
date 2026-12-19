@@ -79,7 +79,8 @@ chainHash(32B)
 `sealedVersion` 因此绑定压缩/未压缩语义；换版本、换会话、重排、截断都会认证失败。
 
 会话头（链上下标 0）没有事件序号：封装与解开时 `seqFrom`/`seqTo` 都写成 u32 哨兵
-`0xffffffff`（`HEADER_SEQ = -1`，见 `packages/shared/src/sealed-frame.ts:144-167`）。
+`0xffffffff`（`HEADER_SEQ = -1` 定义在 `packages/shared/src/batches.ts:18`；封帧时由
+`sealed-frame.ts:156` 的 `SEQ_HEADER` 哨兵写入）。
 
 ## 6. 清单条目
 

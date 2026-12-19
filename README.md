@@ -15,7 +15,7 @@
 
 给 DeepSeek Harness（DSH）的**会话云同步**：自部署服务端、端到端加密，多台设备共用同一份会话。
 
-> **状态：可用（0.1.5）。** 整轮同步、单会话推送、底部会话状态条、上传范围开关、Vault
+> **状态：可用（插件 0.1.8，服务端 0.1.6）。** 整轮同步、单会话推送、底部会话状态条、上传范围开关、Vault
 > 设备台账与工作区映射、附件跨设备同步均可使用；附件同步需服务端 0.1.5+，已实测推送、拉取与修复，
 > 见 [ROADMAP](docs/plans/ROADMAP.md)。
 
@@ -37,7 +37,7 @@
 dsh plugin --profile web add dsh-session-cloudsync
 ```
 
-要求 DSH `>=0.2.1-rc.1 <0.3.0-0`（`0.2.2-rc.1` 已实测）。
+要求 DSH `>=0.2.1-rc.1 <0.4.0-0`（`0.2.2-rc.1` 为测试基线，0.3.0 支持已加入）。
 
 ### 服务端（自部署）
 
@@ -99,10 +99,11 @@ tests/             临时 DSH home 的硬约束与夹具（见 tests/README.md�
 dev/               开发控制台与界面原型
 docs/
   architecture/    协议、封帧、cwd 与整体设计
-  sync/            Vault、安全、对账、性能与配置快照
-  ui/              界面约定与状态模型
-  guides/          操作指引、术语、提示与使用协议
-  plans/           里程碑与决策记录
+  sync/            Vault、安全、对账与配置快照
+  ui/              界面约定
+  guides/          操作指引、术语与使用协议
+  plans/           0.1.x/0.2.0 计划、里程碑与决策记录
+  legacy/          被现行设计取代的历史文档
 ```
 
 ## 开发
@@ -148,8 +149,8 @@ pnpm dev:console          # 起 M0 控制台（127.0.0.1:3091，见 tests/m0/REA
 
 ## 文档
 
-- [docs/README.md](docs/README.md)：完整文档索引（架构 / 同步 / 界面 / 计划 / 指南）。
-- [docs/guides/OPERATIONS.md](docs/guides/OPERATIONS.md)：界面与操作指引（四块界面、状态语义、常见处理）。
+- [docs/README.md](docs/README.md)：完整文档索引（架构 / 同步 / 界面 / 计划 / 指南 / 历史归档）。
+- [docs/guides/OPERATIONS.md](docs/guides/OPERATIONS.md)：界面与操作指引（主要界面、附件/笔记、状态处理）。
 - [docs/architecture/DESIGN.md](docs/architecture/DESIGN.md)：整体设计、拉取落地、写入路径与分叉处理。
 - [docs/architecture/PROTOCOL.md](docs/architecture/PROTOCOL.md)：设备 API 与插件本地接口。
 - [docs/sync/VAULT.md](docs/sync/VAULT.md)：设备台账、workspace/profile 与一次性映射。
@@ -159,7 +160,7 @@ pnpm dev:console          # 起 M0 控制台（127.0.0.1:3091，见 tests/m0/REA
 
 ## 支持版本
 
-DSH `>=0.2.1-rc.1 <0.3.0-0`（`0.2.2-rc.1` 已实测）。0.2.1 之前缺少本插件依赖的能力
+DSH `>=0.2.1-rc.1 <0.4.0-0`（`0.2.2-rc.1` 为测试基线，0.3.0 支持见插件发布说明）。0.2.1 之前缺少本插件依赖的能力
 （如 `appendPluginRecord`），不做兼容。服务端与插件按各自版本独立发布，配套关系见
 [ROADMAP](docs/plans/ROADMAP.md)。
 

@@ -6,9 +6,11 @@
 ## 架构
 
 - [DESIGN](architecture/DESIGN.md)：整体设计、拉取落地、写入路径与分叉处理。
-- [PROTOCOL](architecture/PROTOCOL.md)：客户端/服务端 wire 协议。
+- [PROTOCOL](architecture/PROTOCOL.md)：客户端/服务端 wire 协议与插件本地接口。
 - [SEALED-FRAME](architecture/SEALED-FRAME.md)：封帧、哈希与认证字段。
 - [CWD](architecture/CWD.md)：工作区/cwd 的可移植性规则。
+- [AUDIT](architecture/AUDIT.md)：管理端与设备的审计日志。
+- [ERRORS](architecture/ERRORS.md)：客户端错误分类、展示与重试规则。
 
 ## 同步
 
@@ -16,25 +18,28 @@
 - [RECONCILE](sync/RECONCILE.md)：本地/远端对账、冲突与未映射。
 - [VAULT](sync/VAULT.md)：Vault 设备台账、workspace/profile 与一次性映射。
 - [CONFIG-SNAPSHOT](sync/CONFIG-SNAPSHOT.md)：配置快照、选择模型与保存语义。
-- [SYNC-PERF-PLAN](sync/SYNC-PERF-PLAN.md)：同步性能基线、阶段与实施记录。
 
 ## 界面
 
 - [UI-GUIDELINES](ui/UI-GUIDELINES.md)：视觉与交互约束。
-- [SYNC-STATE](ui/SYNC-STATE.md)：同步列表与气泡状态聚合的**设计稿**（部分已被 0.1.4 实现取代；界面语义见 [OPERATIONS](guides/OPERATIONS.md)）。
 
 ## 指南
 
-- [OPERATIONS](guides/OPERATIONS.md)：界面与操作指引（四块界面、状态语义、常见处理）；界面语义以它为准。
+- [OPERATIONS](guides/OPERATIONS.md)：界面与操作指引；界面语义以它为准。
 
 ## 计划
 
-- [M4-PLAN](plans/M4-PLAN.md)：M4 里程碑与已完成项。
-- [ROADMAP](plans/ROADMAP.md)：后续阶段。
+- [0.1.x 计划](plans/0.1.x/README.md)：兼容增量：请求瘦身、会话变更发现、批量 manifest、增量前缀校验。
+- [0.2.0 计划](plans/0.2.0/README.md)：盒子、keybox、独立附件索引与 workspace 语义切换。
+- [会话状态重构](plans/0.2.0-STATE-REFACTOR.md)：0.2.0 的 relation/execution 状态模型。
+- [ROADMAP](plans/ROADMAP.md)：当前阶段与后续优先级。
 - [DECISIONS](plans/DECISIONS.md)：已拍板的取舍记录。
 
 ## 参考
 
 - [GLOSSARY](guides/GLOSSARY.md)：术语。
-- [PROMPT-GUIDANCE](guides/PROMPT-GUIDANCE.md)：agent 提示词设计稿（让会话 cwd 留在工作区内；未实现）。
 - [USAGE-AGREEMENT](guides/USAGE-AGREEMENT.md)：使用协议。
+
+## 历史归档
+
+- [legacy](legacy/README.md)：被现行设计或实现取代的计划、界面状态稿和性能计划；内容仅保留推理过程。

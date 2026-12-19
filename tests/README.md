@@ -52,7 +52,7 @@ node tests/tools/make-fixtures.ts
 ## 官方校验器（devDependency）
 
 测试直接用官方 npm 包校验夹具，不复制、不软链：`packages/shared` 的 devDependencies 钉住
-`@deepseek-ai/dsh-session` / `@deepseek-ai/dsh-session-persistence`（当前 `0.2.1-rc.2`）及其 peer
+`@deepseek-ai/dsh-session` / `@deepseek-ai/dsh-session-persistence`（当前 `0.2.2-rc.1`）及其 peer
 （`cordis` / `dsh-brand` / `dsh-scope` / `dsh-timeout`）。升级 DSH 时同步升这几个版本，再 `pnpm install`。
 
 校验链与真实读取路径一致：版本闸门 → `validateStoredEvents`（行/载荷准入）→ `assertContiguous`（序号）→

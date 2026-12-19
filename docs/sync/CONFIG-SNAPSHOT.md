@@ -170,7 +170,7 @@ POST /api/session-cloudsync/config
 
 - P0 已完成：`SyncConfigSnapshot`、`GET /config`、客户端 `/config` 单请求（旧端点回退兼容）；
 - P1 已完成：上传白名单仍用 `syncSessionIds`，拉取不以它为限制，绑定 workspace 即可拉取；字段重命名留到下一次配置迁移；
-- P2 部分完成：`workspaces()` 读取远端 cursor/manifest 统计真实会话数，并过滤本机身份候选；
+- P2 部分完成：`workspaces()` 现在按 `/v2/sessions` 分页摘要读取（15s 缓存）统计真实会话数，并过滤本机身份候选；不再读取远端 cursor/manifest；
 - P3 部分完成：设置页改为顶部 sticky 保存条 + dirty 状态，保存仍走 DSH settings 表单；`POST /config` 与自动保存尚未落地；
 - P4 部分完成：类型检查/现有测试通过；远端-only 拉取有引擎测试；
 - P5 部分完成：推送改用 `iterateEventBatches` 增量分批，并在 8ms 间隔让出事件循环

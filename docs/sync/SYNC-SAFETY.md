@@ -1,6 +1,6 @@
 # 同步安全边界与客户端防误操作
 
-> 状态：设计已定；M3 的安全边界（`tailOpen` / `safeThroughSeq`）与拉取已经落地，M4 客户端防误操作已实现（composer block / 列表拦截 / leading 标记），剩真实 GUI 的 C5 回归。文中的 DSH 源码结论按 `0.2.1-rc.2` 核对；当前 dev/peer 已是 `0.2.2-rc.1`（本插件已实测），未逐条复核 0.2.2 的源码差异。
+> 状态：设计已定；M3 的安全边界（`tailOpen` / `safeThroughSeq`）与拉取已经落地，M4 客户端防误操作已实现（composer block / 列表拦截 / leading 标记），剩真实 GUI 的 C5 回归。文中的 DSH 源码结论按 `0.2.1-rc.2` 核对；dev 基线为 `0.2.2-rc.1`，插件已支持 `>=0.2.1-rc.1 <0.4.0-0`（0.3.0 支持见提交 `928c101`），未逐条复核 0.3.x 的源码差异。
 > 2026-10-23 按源码校正：`session/end-seed` 是 seed 边界（不是 turn/session 结束），只在 resume/fork 的构造路径补；拦截矩阵改为“冷会话硬拦、live 只拦输入”。本机 83 个会话的只读统计由维护者工作区记录（不随仓库分发）。
 
 ## 1. 为什么开放尾只能备份，不能直接给远端 resume
@@ -61,7 +61,7 @@ manifest 还带 `workspaceKey`（根会话，V2）以及 `parentSession` / `orig
 （`shared/src/chain.ts` 的 `markerEquivalent`、`engine.ts` 的 `verifySharedPrefix`）；
 其他任何事件不一致仍然是 `diverged`。
 
-这样长任务也能持续备份，但远端始终拿不到“半截可 resume”的会话。开放尾的 adopt/ignore 需要显式操作，不自动决定。
+这样长任务也能持续备份，但远端始终拿不到“半截可 resume”的会话。当前没有开放尾的 adopt/ignore 人工入口；开放尾只备份，客户端只 apply 安全边界以内的事件。
 
 ## 2.1 同步范围：根会话选择与子代理闭包
 
@@ -94,20 +94,21 @@ DSH 的 `append` 不是多事件事务：崩溃可能留下半个 turn；持久�
 所以拉取必须自带恢复日志：
 
 1. 下载、解密、校验到目标安全边界（`safeThroughSeq`）的全部事件；
-2. 原子写 pending（`{sessionId, targetSeq, at}`，`state.ts` 的 `PullJournal`）；
-3. `open(id,'write')` 或 `create(header)`；
-4. 按 500 事件切片 `append`（`appendPulledEvents`）；pending 只记目标边界，不记逐批进度；
-5. `flush()`；
-6. 清除 pending（事件已耐久）；
-7. **预热**：append+flush 后（新会话在 `create`+flush 后）用本次拉取已经拿到的完整日志刷新
+2. 补齐并校验事件引用的附件（`fetchFrameAttachments`）；附件索引/密文缺失或 `tooLarge` 时阻塞该会话，不写出半成品；
+3. 原子写 pending（`{sessionId, targetSeq, at}`，`state.ts` 的 `PullJournal`）；
+4. `open(id,'write')` 或 `create(header)`；
+5. 按 500 事件切片 `append`（`appendPulledEvents`）；pending 只记目标边界，不记逐批进度；
+6. `flush()`；
+7. 清除 pending（事件已耐久）；
+8. **预热**：append+flush 后（新会话在 `create`+flush 后）用本次拉取已经拿到的完整日志刷新
    `sessionProjectionCache`，让列表的标题和最后消息时间跟上；已追平但缓存落后的会话也会补热，
    缓存水位已到日志末端时跳过。升级前留下的旧缓存由 scan 发现（`cachedSnapshot` 水位低于本地末
    seq），排一个 `warmSessionTask`（只读本地日志，不回源、不写会话）补一次。预热失败只告警，
    不影响会话落地；
-8. **挂载**：任务模式下每个 pull 任务在预热后立即 `attachSession`（新会话 `attachMode='new'`，
+9. **挂载**：任务模式下每个 pull 任务在预热后立即 `attachSession`（新会话 `attachMode='new'`，
    已存在会话不重复挂载），新拉取的子代理按深度从深到浅先建；旧 `pullOnce` 的“整轮 apply 完
    再统一 attach”仍保留，但正常轮次不走；
-9. 挂载失败时本轮不算成功、不记 receipt（旧 `pullOnce` 不推进游标）；下一轮会因本地已是最新而重试挂载。
+10. 挂载失败时本轮不算成功、不记 receipt（旧 `pullOnce` 不推进游标）；下一轮会因本地已是最新而重试挂载。
 
 进程重启后的恢复（任务模式）：
 
@@ -205,7 +206,7 @@ closers/end-seed。所以 composer block 与列表拦截是防误 resume/分叉�
 客户端需要知道哪些会话处于 `applying` / `openTail` / safe 落后 / `diverged`。M4 已落地：
 
 - **宿主 API**：`GET /api/session-cloudsync/status`（schema v2）提供运行中/上次结果/退避/pending、全局 `deviceLease`，以及每个会话一行的聚合视图：`phase`、`push`/`pull` 方向、`pending.upload/download`、`tailOpen`、`remoteAhead`；`GET /api/session-cloudsync/session-status?id=` 返回单会话只读规划（与整轮 scan 共用 `planRound`，宿主侧 2s 缓存）；`GET /api/session-cloudsync/events?until=idle` 提供同一快照的 SSE 增量流（心跳、合并、abort 清理、空闲关闭）；`POST /api/session-cloudsync/sync` 空 body = 手动整轮，`{sessionId, direction}` = 单会话定向；`POST /api/session-cloudsync/session-scope {sessionId, enabled, choice?}` 切换上传白名单（未绑定工作区时返回候选）；自动同步由 `nextRunAt` 自调度；
-- **全局单写者租约**：`/status.deviceLease` 投影本机对 `sync` 资源的持有状态；进程存活期间 20s 续租，服务端 TTL 60s；没有 held 时宿主**跳过上传、仍然拉取**；租约只限制上传，不限制本机继续打开/写入会话——client 的 `sessionBlockReason` 已不看租约，只把底栏「推送」按钮置灰、气泡显示「只读同步」（`client/index.js`）；
+- **全局单写者租约**：`/status.deviceLease` 投影本机对 `sync` 资源的持有状态；进程存活期间 20s 续租，服务端 TTL 60s；没有 held 时宿主**跳过上传、仍然拉取**；租约只限制上传，不限制本机继续打开/写入会话——client 的 `sessionBlockReason` 已不看租约，只把底栏「推送」按钮置灰并在气泡错误行显示租约原因（`client/index.js`）；
 - **apply 中**：`pending.sessionId` 命中时 composer 与列表行都拦；
 - **开放尾**：冷会话 `tailOpen: true` 时拦列表打开与 composer；live 会话允许打开，只拦输入；
 - **safe 落后**：冷会话 `remote-ahead` 按 safe 落后处理，拦列表打开与输入；live 会话允许打开，只拦输入。`lag` 必须来自当前聚合状态，不能只用上一轮 push 的 `remote-ahead`；同轮 pull 已补齐时应清掉；
@@ -256,10 +257,10 @@ closers/end-seed。所以 composer block 与列表拦截是防误 resume/分叉�
 - [x] 运行中行的 hover 卡片状态说明（`sidebar.session.row.hover` 的 `session-cloudsync-hover`）；
 - [x] 冷/live 拦截矩阵落地：冷 `remote-ahead`（含尾部已是 end-seed 的会话）硬拦，live 放宽为只拦输入；
 - [x] 全局单写者租约：进程存活期间续租；没有 held 时只拉取；服务端 append/create/delete 强制要求；
-- [x] 客户端 foreign/lost 时只置灰上传（底栏推送按钮 / 气泡「只读同步」），不阻止本机打开/写入；
+- [x] 客户端 foreign/lost 时只置灰上传（底栏推送按钮 / 气泡的只读提示），不阻止本机打开/写入；
 - [x] client `uiWorkspace.openSession` 包装：覆盖搜索结果/ schedule / feedback 等入口，探测/安装失败 fail-open；
 - [x] `diverged` 会话的 composer/列表拦截与「仅本地继续 / 接受远端」处理（`POST /blocked`、`POST /replace`）；“未同步”不是独立状态，不单独拦；
-- [ ] `nonPortable` 会话的本地警告、确认后接收端追加修正与租约推送；
+- [x] `nonPortable` 会话的本地警告、确认后接收端追加修正与租约推送（`correctCwd`、`/cwd` 路由与客户端按钮）；
 - [ ] 可选视觉蒙版；
 - [ ] GUI 回归：下拉、拖拽、键盘操作、深链打开都不误 resume；
 - [ ] 强杀拉取 + 启动 reconcile 的端到端测试。

@@ -1,7 +1,7 @@
 # 设计
 
-> 状态（2026-11-10）：服务端 0.1.2、插件 0.1.4。服务端 v2-only / protocol 3；插件走 v2、批量 blob 与 zstd；
-> 事件批次传输、客户端防护（composer block / 行标记 / 同步气泡 / 底部会话状态条）与 Vault V0–V2.1 均已实现。
+> 状态（2026-12-19）：服务端 0.1.6、插件 0.1.8。服务端 v2-only / protocol 3；插件走 v2、批量 blob 与 zstd；
+> 事件批次传输、客户端防护（composer block / 行标记 / 同步气泡 / 底部会话状态条）、Vault V0–V3 与 L3 笔记均已实现。
 > L2/L3 的加密附加数据层与多工作区映射见 [VAULT.md](../sync/VAULT.md)。
 > cwd 处理见 [CWD.md](CWD.md)；会话身份与启动对账见 [RECONCILE.md](../sync/RECONCILE.md)；
 > 最终决策过程见 [DECISIONS.md](../plans/DECISIONS.md)；术语见 [GLOSSARY.md](../guides/GLOSSARY.md)。
@@ -16,7 +16,7 @@
 |---|---|---|---|
 | L1 会话数据 | 同步会话事件与附件：`sessions/**` 的事件（每会话只取最高格式代际）→ 封好的 header + 事件批次链；附件（`attachments/v1/**`）用会话密钥派生密钥加密，索引随批次走。**未实现**：`storages/workspace.json`、`profiles/*/cordis.patch.yml` + `package.json` | 百 MB 级（取决于历史） | 会话要全局写租约 |
 | L2 设备台账 | 每设备一条 `device/profile`：设备名、OS、DSH 版本与 profile、会话格式版本、已加载插件版本、最后在线；另有每工作区一条 `workspace/profile`。本机工具链/路径只由 `get_env` 本机读取，不进台账 | KB 级 | 按 deviceId 分槽，天然无冲突 |
-| L3 agent 笔记 | append-only 笔记：scope=session/workspace/global × storage=device/vault；右侧栏 tab；用于部分替代 `ENVIRONMENT.md`/`AGENTS.md` | KB–MB 级 | 只追加，天然无冲突；**首版已实现，未发布**（VAULT.md 的 V4） |
+| L3 agent 笔记 | append-only 笔记：scope=session/workspace/global × storage=device/vault；右侧栏 tab；用于部分替代 `ENVIRONMENT.md`/`AGENTS.md` | KB–MB 级 | 只追加，天然无冲突；首版已随插件 0.1.6 发布（VAULT.md 的 V4） |
 
 实际写入的台账字段见 `packages/plugin/src/vault-sync.ts`（`device/profile`、`workspace/profile`）；`plugins` 已接入设备级插件快照，本机工具链不进台账。
 代际闸门不在台账上：同步前按会话比较远端 manifest/header 与本地 header 的 `createdAt`/`formatVersion`，
@@ -130,13 +130,15 @@ owner 为 `(deviceId, clientId)`）：只有持有者才能创建/append/删会�
 自部署服务附带管理台：浏览器用**管理密码**登录（`POST /admin/login`），换取 **HttpOnly、SameSite=Strict** 的 cookie 会话（12 小时）；
 设备 API 仍用 bearer token，两套认证互不复用。管理台不依赖服务器解密（也没有该能力），首版只做元数据管理：
 
-- 设备：签发 / 吊销 / 最后在线（`GET/POST /admin/devices`、`DELETE /admin/devices/:id`）；
+- 设备：签发 / 吊销 / 改名 / 改色 / 最后在线（`GET/POST /admin/devices`、`PATCH/DELETE /admin/devices/:id`）；
 - 存储：总用量、配额（默认 10 GiB，`--max-bytes` 可配，管理台可在 16 MiB–1 TiB 内改）；
-- 会话：id、格式代际、批次数、`lastSeq`、最后更新、`workspaceKey`、墓碑（`deletedAt`）；不显示租约持有者；
-- 系统：版本、协议版本、revision、设备数、会话数与已删除数、已用/配额字节（`GET /admin/overview`）。
+- 会话：id、格式代际、批次数、`lastSeq`、最后更新、`workspaceKey`、墓碑（`deletedAt`）；存档/移除/重置/恢复，以及会话变更时间线（`GET /admin/sessions/:id/history`）；
+- 系统：版本、协议版本、revision、设备数、会话数与已删除数、已用/配额字节（`GET /admin/overview`）、审计日志（`GET /admin/audit`）、全局活动热力图（`GET /admin/activity`）、管理密码修改。
 
 会话内容预览（网页读消息/工具/推理）是 **P2**，依赖"允许服务器解密"这一能力——**当前未实现**（服务端没有 keybox 或解密路径）。
 若将来实现：开启后服务端能解**所有历史批次内容**；删除 keybox 不等于收回历史，必须轮换密钥，UI 必须明确警告。
+
+> 0.2.0 计划补充：自部署管理台由管理员在浏览器内显式输入同步口令，页面用 keybox 解包主密钥并解密账号盒子，显示工作区、会话标题与父子/子代理关系，辅助归档/重置等操作；这是对盒子的只读解锁，不等于会话内容预览。口令不出浏览器，服务端只提供盒子和 keybox 密文，不接收同步口令，见 [BOX-INDEX](../plans/0.2.0/BOX-INDEX.md) §5.1。
 
 同步 API（`/v2/*`，设备 token）与管理台 API（`/admin/*`，cookie 会话）分开，互不复用认证。
 
@@ -153,9 +155,9 @@ owner 为 `(deviceId, clientId)`）：只有持有者才能创建/append/删会�
 
 ## 版本策略
 
-只支持 DSH `>=0.2.1-rc.1 <0.3.0-0`。用**特性探测**而非版本比较；缺必需 API 时装载期报错并给出所需版本。不维护旧版本兼容分支。
+只支持 DSH `>=0.2.1-rc.1 <0.4.0-0`。用**特性探测**而非版本比较；缺必需 API 时装载期报错并给出所需版本。不维护旧版本兼容分支。
 
-`0.2.2-rc.1` 已于 2026-11-07 重验（该版把 cordis 从 4.0.5 升到 4.1.0）：插件用到的宿主 API 逐个在 DSH 源码里核对仍在，`pnpm run check` 用 `0.2.2-rc.1` 的包跑通 212 条用例。详见下一节的插件 API 条目。
+`0.2.2-rc.1` 已于 2026-11-07 重验（该版把 cordis 从 4.0.5 升到 4.1.0）：插件用到的宿主 API 逐个在 DSH 源码里核对仍在，`pnpm run check` 用 `0.2.2-rc.1` 的包跑通 212 条用例。0.3.0 支持已随 2026-12-14 的提交 `928c101` 加入；本文件中的 DSH 源码级细节仍以 0.2.2 为基线，升级到 0.3.x 时按实际行为复核。
 
 ## 兼容性边界
 
@@ -163,10 +165,10 @@ owner 为 `(deviceId, clientId)`）：只有持有者才能创建/append/删会�
 
 - **同一代际**（如 v4）：事件由 DSH 校验；我们按规范 JSON 计算批次哈希，不依赖事件 schema；
 - **跨代际**（v4 → v5）：旧 DSH 直接拒读（`sessionFormatVersionRefusal`），同步必须按 `formatVersion` 闸门，不把新代际会话推给旧设备；manifest 记录每个会话的代际，设备台账只记录本机 DSH 的 `sessionFormatVersion`；
-- **同代际但 DSH 版本不同**：新补丁若引入旧版不认识的必需事件，旧版读/写会失败；**未实现**：当前不读其他设备的台账版本、也没有"只向不低于自己的设备推送"的过滤，闸门只有会话级 `formatVersion` 与本地 DSH 读写的 fail-closed；
+- **同代际但 DSH 版本不同**：新补丁若引入旧版不认识的必需事件，旧版读/写会失败；V3 已能读取其他设备的插件/DSH 快照并展示版本矩阵，但仍没有"只向不低于自己的设备推送"的自动过滤，闸门只有会话级 `formatVersion` 与本地 DSH 读写的 fail-closed；
 - **物理格式无关**：压缩参数、JSONL/zstd/未来后端都不影响同步；`cwd` 不进链（header 单独封存且不含 cwd）；
 - **空标记对撞自动收敛**：`session/end-seed` 是 DSH 打开/复活会话时补写的就绪标记（`core/session/src/index.ts` 只在尾部不是该类型时才补），两台设备在同一已同步前缀之上、离线期间各自打开同一会话，会在同一个 seq 上各写一条，唯一差异是 `time`。链校验把「同 seq、两侧都是 `session/end-seed` 且 `data` 完全相同」视为等价（`shared/src/chain.ts` 的 `markerEquivalent`，消费点见 `plugin/src/engine.ts` 的 `verifySharedPrefix`）：本机那条 marker 位于远端 `lastSeq` 之内、不会被推上去，同步照常按「本地领先」继续，不再报警为分叉。`data` 不同（例如一侧是 fork 继承标记）或同一 seq 一侧是真实事件时仍按分叉处理；本地日志与远端链在该 marker 的 `time` 上保持各自原值（官方不依赖时间戳顺序）。
-- **插件 API**：`sessionPersistence` 等会话/持久化 seam 只在 `>=0.2.1-rc.1 <0.3.0-0` 内验证，越过这个小版本要重新验证；官方校验器随 DSH 升级同步升版本并重跑夹具。`0.2.2-rc.1` 的核对结论（2026-11-07，源码级）：`sessionPersistence.{list,stat,open,create}`、`SessionHandle.{read,append,flush,close}` 与 `header`/`inheritedEventCount`、`ctx.sessions.{get,flush}`、`sessionProjectionCache.{coldSnapshot,cachedSnapshot}`、`connection.fetch.register`（`ConnectionFetchRoute` 仍是 `path/methods/requestBody/fetch`）、`credentials.resolve`（仍返回 `{value,source}`）、`workspaceRegistry.{resolveByPath,create,attachSession}`、`settings.{describe,mutate}`、`ctx.get('dshHomePath')`、`interruptedTurnClosers`、`working-directory/change`、`agent/pre-step` 全部仍在；`validateStoredEvents` 仍拒读**未知且未标 `ignorable`**的事件类型，代际闸门仍由 `sessionFormatVersionRefusal` 承担；`SESSION_FORMAT_VERSION` 仍是 4。
+- **插件 API**：`sessionPersistence` 等会话/持久化 seam 只在 `>=0.2.1-rc.1 <0.4.0-0` 内验证，越过这个小版本要重新验证；官方校验器随 DSH 升级同步升版本并重跑夹具。`0.2.2-rc.1` 的核对结论（2026-11-07，源码级）：`sessionPersistence.{list,stat,open,create}`、`SessionHandle.{read,append,flush,close}` 与 `header`/`inheritedEventCount`、`ctx.sessions.{get,flush}`、`sessionProjectionCache.{coldSnapshot,cachedSnapshot}`、`connection.fetch.register`（`ConnectionFetchRoute` 仍是 `path/methods/requestBody/fetch`）、`credentials.resolve`（仍返回 `{value,source}`）、`workspaceRegistry.{resolveByPath,create,attachSession}`、`settings.{describe,mutate}`、`ctx.get('dshHomePath')`、`interruptedTurnClosers`、`working-directory/change`、`agent/pre-step` 全部仍在；`validateStoredEvents` 仍拒读**未知且未标 `ignorable`**的事件类型，代际闸门仍由 `sessionFormatVersionRefusal` 承担；`SESSION_FORMAT_VERSION` 仍是 4。
 
 ## 非目标
 

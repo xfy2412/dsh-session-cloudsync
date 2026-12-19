@@ -1,0 +1,33 @@
+# 0.1.x 计划：兼容增量
+
+> 状态：设计稿，2026-12-19。尚未实现。
+> 边界：保持设备 API `/v2`、`PROTOCOL_VERSION = 3`，旧客户端继续可用；只新增接口、能力和数据库表，不改现有接口的默认响应形状，不迁移主密钥或内容格式。
+
+## 范围
+
+- 请求瘦身：会话变更发现、单会话摘要/批次分页、批量 manifest、公开服务请求约束；
+- 增量前缀校验：receipt v2、按需拉取批次、`/chain` / `/chain-digests`；
+- 旧服务端回退：新插件遇到缺少 capability 的服务端时，回到快照 + 摘要 + 批次/完整 manifest 路径；
+- 旧客户端兼容：0.1.8 及更早插件不调用新接口，看到的旧接口形状不变。
+
+## 不在 0.1.x
+
+- 账号盒子和工作区名称迁入盒子；
+- keybox、恢复码、新主密钥、旧数据重加密；
+- 独立附件索引表和旧索引转换；
+- 停止写入 Vault `workspace/profile`、服务端移除 `workspaceKey`、会话标题进入服务端可见协议；
+- `/v3`、升级旧客户端、协议版本升级。
+
+这些切换统一留在 [0.2.0 计划](../0.2.0/README.md)。
+
+## 文档
+
+- [REQUEST-BUDGET](REQUEST-BUDGET.md)：会话变更发现、快照衔接、批量 manifest、请求约束与实施顺序。
+- [INCREMENTAL-VERIFY](INCREMENTAL-VERIFY.md)：receipt v2、增量共享前缀校验与 chain 接口。
+
+## 兼容约定
+
+- 新接口由 `/health` 或协议发现中的 capability 门控；能力名在实现时冻结，本文暂用 `session-changes`、`batch-manifests`、`incremental-verify`。
+- `GET /v2/sessions/:id/manifest` 保持现有完整形状；新插件优先使用 `/summary` + `/batches`，不要求把 manifest 默认改成 head-only。
+- 新增的变更流、游标和批量接口只服务新插件；旧客户端不依赖它们。
+- 数据库只新增表和索引，不修改或删除现有列/数据；schema 版本号随实现升级。

@@ -1,6 +1,6 @@
 # 客户端错误规范
 
-> 状态：草案（2026-11-11）。约束插件在浏览器/状态条/日志中如何表达同步错误，
+> 状态：已实现（2026-12-19 按插件 0.1.8 核对）。约束插件在浏览器/状态条/日志中如何表达同步错误，
 > 避免把「网络连不上」说成「租约丢失」这类误导。
 
 ## 1. 原则
@@ -12,44 +12,48 @@
 4. **日志保留原文**：UI 给一行结论，日志保留 `kind + 原始 message + HTTP 状态`。
 5. **租约状态不是错误分类**：`lost` 只是"本机当前没有租约"，必须带 `errorKind` 说明原因。
 
-## 2. 错误种类
+## 2. 同步错误种类（`SyncErrorKind`）
 
-| kind | 触发 | 自动重试 | UI 一句话 | 用户动作 |
-|---|---|---|---|---|
-| `config` | 缺 serverUrl/token/passphrase、URL 非法 | 否 | 同步未配置完整 | 打开设置补齐 |
-| `network` | fetch 失败、超时、DNS、连接被拒 | 是（退避） | 无法连接服务端 | 检查地址/网络/服务端 |
-| `auth` | 401 | 否 | 设备 token 无效或已吊销 | 重新签发 token |
-| `forbidden` | 403 | 否 | 当前 token 无权执行该操作 | 检查设备角色 |
-| `lease-foreign` | 409 `lease-held` | 是（被动） | 另一台设备持有全局同步锁 | 等对方释放/换设备 |
-| `lease-lost` | 本机曾持有或尝试申请但失败 | 是 | **按原因**：网络/鉴权/服务端/配置 | 见原因 |
-| `diverged` | 409 `diverged`、链头/前缀不一致 | 否 | 本地与远端历史已分叉 | 处理分叉（忽略/替换） |
-| `gone` | 410 | 否 | 远端会话已删除或存档 | 停止同步；需要时重置 |
-| `quota` | 507 | 是（处理后可重试） | 服务端存储配额已满 | 扩容/清理 |
-| `rate-limited` | 429 | 是（退避） | 请求过于频繁 | 稍后重试 |
-| `server` | 5xx | 是（退避） | 服务端错误 | 查看服务端日志 |
-| `crypto` | keyId/口令/盐不匹配 | 否 | 同步口令或服务端地址不一致 | 统一口令/地址 |
-| `format` | seq/manifest/帧格式错误 | 否 | 数据格式不兼容 | 升级插件/服务端 |
-| `attachment` | 附件未同步完成：索引/密文缺失、解密或哈希校验失败、写本地失败 | 是（补齐后可重试） | 附件未同步完成 | 检查服务端附件；在会话底栏点「检查附件」 |
-| `local-busy` | 会话 live、写句柄被占 | 是（稍后） | 会话正在运行，稍后自动继续 | 等当前轮结束 |
-| `unmapped` | 工作区未绑定 | 否 | 工作区尚未映射 | 去设置建立映射 |
-| `reset-pending` | 409 `reset-pending`（重置设计） | 否 | 等待指定设备重建会话 | 在指定设备上同步 |
+实现入口是 `classifySyncError`（`packages/plugin/src/engine.ts`）：
 
-### 2.1 服务端 HTTP → kind
+| kind | 触发 | 自动重试 | 含义与动作 |
+|---|---|---|---|
+| `auth` | HTTP 401 | 否 | 设备 token 无效或已吊销；重新签发 token |
+| `forbidden` | HTTP 403 | 否 | 当前 token 无权执行该操作；检查设备角色 |
+| `not-found` | HTTP 404 | 否 | 会话/blob 不存在；若服务端版本过旧，提示升级 |
+| `lease-held` | HTTP 409，错误码 `lease-held` | 是 | 另一台设备持有全局同步锁；等待对方释放 |
+| `diverged` | HTTP 409 `diverged`，或可识别的分叉消息 | 否 | 本地与远端历史已分叉；按分叉流程处理 |
+| `gone` | HTTP 410 | 否 | 远端会话已删除或存档；停止同步，需要时重置 |
+| `quota` | HTTP 507 | 是 | 服务端存储配额已满；扩容/清理 |
+| `rate-limited` | HTTP 429 | 是（退避） | 请求过于频繁；稍后重试 |
+| `server` | HTTP 5xx | 是（退避） | 服务端错误；查看服务端日志 |
+| `network` | fetch 失败、超时、DNS、连接错误 | 是（退避） | 无法连接服务端；检查地址/网络/服务端 |
+| `crypto` | 可识别的 keyId/口令/盐/解密/哈希错误 | 否 | 同步口令、服务端地址或盐不一致；统一配置 |
+| `format` | 会话/批次/seq/manifest 格式错误，或 409 的其他错误码 | 否 | 数据格式不兼容或服务端拒绝；升级/检查日志 |
+| `config` | 未配置、缺少 serverUrl/token/passphrase 等 | 否 | 同步未配置完整；打开设置补齐 |
+| `attachment` | `AttachmentSyncError`：索引/密文缺失、解密或哈希校验失败、写本地失败 | 是（补齐后） | 附件未同步完成；检查服务端附件并在底栏点「检查附件」 |
+| `unknown` | 未归入以上情形的 HTTP 错误或异常 | 是 | 未分类错误；保留原文日志并重试 |
+
+### 2.1 服务端 HTTP → kind（当前实现）
 
 ```text
-400 bad-request      → format
+400 bad-request      → unknown
 401 unauthorized     → auth
 403 forbidden        → forbidden
-404 not-found        → not-found（附"服务端版本过旧"提示）
-409 lease-held       → lease-foreign
+404 not-found        → not-found
+409 lease-held       → lease-held
 409 diverged         → diverged
-409 reset-pending    → reset-pending
+409 其他错误码        → format
 410 gone             → gone
 429 rate-limited     → rate-limited
 507 quota            → quota
 5xx                  → server
-fetch throw/timeout  → network
+fetch 抛错/超时       → network
 ```
+
+`reset-pending` 是服务端已有的错误码，但当前客户端没有单列 `SyncErrorKind`；409 下它按 `format` 处理。
+`local-busy`、`unmapped` 也不是 `SyncErrorKind`：它们由规划/会话状态表达，不再作为错误种类。
+自动重试由 `ClassifiedSyncError.retryable` 决定，调用方不匹配字符串。
 
 ## 3. 租约状态
 
@@ -64,7 +68,7 @@ errorKind?: 'config' | 'network' | 'auth' | 'forbidden' | 'server' | 'unknown'
 |---|---|---|
 | `held` | 本机持有 | 已持有 |
 | `foreign` | 另一设备持有 | 另一台设备持有全局同步锁；本机只拉取 |
-| `lost` | 本机暂未持有 | **按 `errorKind`**：无法连接服务端 / token 无效 / 服务端错误 / 配置不全 / 租约丢失（未知） |
+| `lost` | 本机暂未持有 | **按 `errorKind`**：无法连接服务端 / token 无效 / 服务端错误 / 配置不全 / 租约未知 |
 | `unconfigured` | 未配置 | 未配置 |
 
 **禁止**：`state === 'lost'` 且 `errorKind === 'network'` 时显示"租约丢失"。
@@ -74,7 +78,7 @@ errorKind?: 'config' | 'network' | 'auth' | 'forbidden' | 'server' | 'unknown'
 
 | 位置 | 内容 | 规则 |
 |---|---|---|
-| 顶部气泡标题 | 状态 | 只用状态词（同步完成/只读同步/失败） |
+| 顶部气泡标题 | 状态 | 使用当前任务模式的标题词（见 [OPERATIONS](../guides/OPERATIONS.md)） |
 | 气泡副标题 | 一行原因 | 租约/网络/分叉按 kind 文案；不拼原始异常 |
 | 气泡错误行 | `kind` 文案 + 重试次数 | 原始错误放 title/tooltip |
 | 会话状态条 | 本会话方向与原因 | 不显示全局租约错误；显示会话级 blocked/diverged |
@@ -84,9 +88,10 @@ errorKind?: 'config' | 'network' | 'auth' | 'forbidden' | 'server' | 'unknown'
 
 ## 5. 落地清单
 
-- [x] 服务端错误码已经稳定（`bad-request`/`unauthorized`/`diverged`/`lease-held`/`gone`/`quota`/`rate-limited`）；
+- [x] 服务端错误码已经稳定（`bad-request`/`unauthorized`/`diverged`/`lease-held`/`reset-pending`/`gone`/`quota`/`rate-limited`）；
 - [x] `classifySyncError` 作为唯一 HTTP/异常分类入口；
 - [x] `DeviceLeaseView.errorKind`：租约失败时写入分类；
-- [x] 客户端所有租约文案改用统一 helper（气泡、底栏、详情行）；
-- [ ] `reset-pending` 错误码（随删除设计实现）；
+- [x] 客户端租约文案改用统一 helper（气泡、底栏、详情行）；
+- [x] `reset-pending` 服务端错误码已实现；
+- [ ] 客户端没有为 `reset-pending` 单列 kind，当前归入 `format`；
 - [x] 状态条不再把全局租约错误当成会话错误。

@@ -1,6 +1,6 @@
 # cwd 可移植性：跨设备会话里的工作目录
 
-> 状态：**最终设计**（2026-10-21；2026-11-10 按 0.1.4 代码复核）。插件已发布，设计层面仍不考虑历史数据迁移。
+> 状态：**最终设计**（2026-10-21；2026-12-19 按 0.1.8 插件复核）。插件已发布，设计层面仍不考虑历史数据迁移。
 > 决策经过见 [DECISIONS.md](../plans/DECISIONS.md)；会话身份见 [RECONCILE.md](../sync/RECONCILE.md)；
 > 用户协议见 [USAGE-AGREEMENT.md](../guides/USAGE-AGREEMENT.md)。
 >
@@ -128,9 +128,9 @@ system-prompt context，工具也用它解析相对路径；session log 的契�
 “model-visible ⟺ logged”。
 
 **`ensure()` 不是迁移标记**：它只做本地目录一致性恢复，可能发生在首条用户消息之前，
-不能区分设备迁移/目录删除/仓库移动，也不提供工具链信息。迁移通知应走独立的
-`agent/pre-step`/system-reminder（**当前未实现**，见 [DESIGN.md](DESIGN.md) 的「换设备与设备标记」；
-现有 `agent/pre-step` 只用于拒绝分叉会话）。
+不能区分设备迁移/目录删除/仓库移动，也不提供工具链信息。设备切换通知走独立的
+`agent/pre-step` 注入 `<device-change>`，在用户下一条消息时落成日志；这已实现（见
+[DESIGN.md](DESIGN.md) 的「换设备与设备标记」），且不等于自动修正 cwd。
 
 `working_directory` 工具带 `cd` 的典型场景是模型想改变后续工具调用的会话级目录：
 
@@ -226,7 +226,7 @@ Windows: 两者都 accepted
 - 不是同步身份、不影响批次哈希、不永久锁死会话；
 - 用户可以（同步气泡里该会话行上的两个按钮，`packages/plugin/client/index.js:2908-2934`）：
   - **修正 cwd**（`fix`）：追加一条修正事件并立即推送；
-  - **skip**：按远端 raw cwd 直接挂载（“按原 cwd 导入”），只清除本地 pending，不改历史。
+  - **skip**：按远端 raw cwd 导入（当前界面文案「仍然导入」），只清除本地 pending，不改历史。
 - 不点这两个动作、关掉气泡，就等价于“忽略并继续（接受风险）”；没有单独的“取消”动作。
 
 ### 5.4 接收端修正

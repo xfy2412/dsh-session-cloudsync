@@ -106,7 +106,7 @@
 - [RECONCILE.md](../sync/RECONCILE.md)：身份前缀使用 raw 事件哈希；`nonPortable` 改为本地警告；
 - [GLOSSARY.md](../guides/GLOSSARY.md)：移除 `@workspace` / `@external` 的 active 定义；
 - [USAGE-AGREEMENT.md](../guides/USAGE-AGREEMENT.md)：2.1 只声明 header 本地化和接收端追加修正；
-- [PROMPT-GUIDANCE.md](../guides/PROMPT-GUIDANCE.md)：保留“尽量别把 cwd 切到工作区外”的提示。
+- [PROMPT-GUIDANCE.md](../legacy/guides/PROMPT-GUIDANCE.md)：保留“尽量别把 cwd 切到工作区外”的提示（已归档的历史设计稿）。
 
 ## 6. 复活条件
 

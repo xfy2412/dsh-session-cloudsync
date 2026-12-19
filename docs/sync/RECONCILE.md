@@ -1,10 +1,10 @@
 # 同步对账：会话身份与自动同步流程
 
-> 状态：**已实现**（2026-11-10 更新）。对账、根会话选择（上传白名单）与工作区映射均已落地，
-> 界面见 [OPERATIONS](../guides/OPERATIONS.md)。插件已发布 0.1.4，仍不考虑 0.x 历史数据迁移。相关文档：
+> 状态：**已实现**（2026-12-19 按插件 0.1.8 复核）。对账、根会话选择（上传白名单）与工作区映射均已落地，
+> 界面见 [OPERATIONS](../guides/OPERATIONS.md)。仍不考虑 0.x 历史数据迁移。相关文档：
 > [CWD.md](../architecture/CWD.md)（cwd 可移植性）、[VAULT.md](VAULT.md)（工作区 key 与本地绑定）、
 > [USAGE-AGREEMENT.md](../guides/USAGE-AGREEMENT.md)（修改边界）、[GLOSSARY.md](../guides/GLOSSARY.md)（术语）、
-> [PROMPT-GUIDANCE.md](../guides/PROMPT-GUIDANCE.md)（agent cwd 提示词）。
+> [PROMPT-GUIDANCE.md](../legacy/guides/PROMPT-GUIDANCE.md)（已归档的 agent cwd 提示词设计稿）。
 >
 > 本文定两件事：
 > 1. 怎样判断本地会话和远端会话是不是**同一个会话**；
@@ -316,7 +316,7 @@ plan 只做纯计算（本地快照 + 远端摘要 + receipt + 绑定）；分�
 2. **任务表**：手动同步先把候选行置 `checking`，校验后移除 up-to-date；自动同步只保留
    需要动作或 `blocked` 的项（`index.ts` 的 `taskRunner.scan`）；
 3. **执行**：按任务表逐个执行 push 或 pull（不是整轮先推后拉）；
-   - 拉取：读本地 → 校验 header/前缀 → `pending` → download → append raw → `flush` → attach；
+   - 拉取：读本地 → 校验 header/前缀 → `pending` → download → 补齐/校验附件 → append raw → `flush` → 预热投影 → attach；
    - nonPortable：用户确认后租约内追加修正并推送，再 attach；
    - 推送：校验、lease、seal raw、upload、append；
 4. **持久化状态**：receipt、pending、仅本地/接受远端决定、未映射会话；

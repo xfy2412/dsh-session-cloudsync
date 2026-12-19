@@ -275,7 +275,7 @@ test('宿主 API：agreement 返回文档 hash、生效日期和正文', async (
   assert.equal(response.status, 200)
   const body = await bodyOf(response)
   assert.match(body.value.hash, /^[a-f0-9]{64}$/)
-  assert.equal(body.value.version, '2026-10-28')
+  assert.equal(body.value.version, '2026-12-19')
   assert.match(body.value.markdown, /dsh-session-cloudsync 使用协议/)
 })
 
