@@ -378,9 +378,15 @@ note_write  { storage?, scope?, title?, summary?, text, tags?, pinned?, threadId
             → { id, threadId, storage, scope }
 note_search { storage?, scope?, query?, tags?, limit? }
             → [{ id, threadId, storage, scope, title, summary, tags }]
-note_read   { id } → { note, thread: [...] }
+note_read   { id, history? } → {
+                threadId, scope, scopeKey, storage, versions, latest,
+                notes?   // history=true 时返回较早的历史版本（不含 latest）
+              }
 ```
 
+- `note_read` 默认只返回最新版本 `latest`，不返回 `notes`；
+- `history=true` 时 `notes` 只包含较早的历史版本，最新版仍由 `latest` 单独给出，
+  不再重复序列化同一条完整正文；
 - 默认 `(storage=vault, scope=workspace)`；`threadId` 缺省新开 thread；
 - `storage=vault` + `scope=global` 由工具层直接拒绝；
 - 工具按宿主会话解析当前 `sessionId` / `workspaceKey`；没有工作区时 workspace scope 报错；

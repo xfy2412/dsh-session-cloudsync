@@ -52,14 +52,17 @@ test('笔记工具：search 只回摘要，read 默认只回最新版本', async
     { id: 'note-2' },
     { agent: { session: { header: { id: 's-1' } } } },
   )
-  assert.equal(latest.notes.length, 1)
+  assert.equal(latest.latest.id, 'note-2')
+  assert.equal(latest.notes, undefined)
   assert.equal(latest.versions, 2)
 
   const history = await read.execute(
     { id: 'note-2', history: true },
     { agent: { session: { header: { id: 's-1' } } } },
   )
-  assert.equal(history.notes.length, 2)
+  assert.equal(history.latest.id, 'note-2')
+  assert.equal(history.notes.length, 1)
+  assert.equal(history.notes[0].id, 'note-1')
   assert.match(write.description, /Do not write temporary task state/u)
   assert.match(write.parameters.properties.storage.description, /device = this machine only/u)
 })

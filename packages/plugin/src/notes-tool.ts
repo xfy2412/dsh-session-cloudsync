@@ -231,11 +231,16 @@ export function registerNotesTools(
       const id = typeof record.id === 'string' ? record.id : ''
       if (id === '') throw new Error('需要 id')
       const thread = await service.read(sessionIdOf(exec), id)
-      return {
-        ...thread,
+      const base = {
+        threadId: thread.threadId,
+        scope: thread.scope,
+        scopeKey: thread.scopeKey,
+        storage: thread.storage,
         versions: thread.notes.length,
-        notes: record.history === true ? thread.notes : [thread.latest],
+        latest: thread.latest,
       }
+      // notes 只放历史版本，latest 单独给最新版，避免同一条完整正文被序列化两次。
+      return record.history === true ? { ...base, notes: thread.notes.slice(0, -1) } : base
     },
   })
   const writeName = names.write
