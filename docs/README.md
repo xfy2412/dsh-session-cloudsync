@@ -33,6 +33,7 @@
 - [0.2.0 计划](plans/0.2.0/README.md)：盒子、keybox、独立附件索引与 workspace 语义切换。
 - [实施顺序](plans/IMPLEMENTATION-ORDER.md)：0.1.x → 0.2.0 的阶段、依赖和门禁。
 - [0.1.x 请求基线](plans/0.1.x/BASELINE-2026-12-19.md)：单设备全量同步的 WAF 日志实测记录（脱敏）。
+- [读接口接入记录](plans/0.1.x/READ-API-ADOPTION.md)：summary/batches 长期未接入的原因、首个修复与教训。
 - [会话状态重构](plans/0.2.0-STATE-REFACTOR.md)：0.2.0 的 relation/execution 状态模型。
 - [ROADMAP](plans/ROADMAP.md)：当前阶段与后续优先级。
 - [DECISIONS](plans/DECISIONS.md)：已拍板的取舍记录。
