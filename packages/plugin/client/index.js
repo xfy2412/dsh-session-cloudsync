@@ -31,6 +31,7 @@ window.__ModuleLoader__.load({
       { ms: 300000, label: '5 分钟' },
     ]
     var DEFAULT_TOOLCHAIN_COMMANDS = ['node', 'npm', 'pnpm', 'git', 'python', 'uv', 'dotnet', 'java', 'javac', 'mvn', 'go', 'rustc', 'cargo', 'gcc', 'g++', 'cmake']
+    var LEGACY_DEFAULT_TOOLCHAIN_COMMANDS = ['node', 'npm', 'pnpm', 'git', 'python', 'uv']
     var TOOLCHAIN_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,39}$/
 
     /** 与宿主 sanitizeAuthoredToolchain 保持同一套约束；错误抛给设置页显示。 */
@@ -55,8 +56,8 @@ window.__ModuleLoader__.load({
       return out
     }
 
-    function normalizeToolchainCommands(value) {
-      if (!Array.isArray(value)) return DEFAULT_TOOLCHAIN_COMMANDS.slice()
+    function normalizeToolchainList(value) {
+      if (!Array.isArray(value)) return []
       var seen = Object.create(null)
       var out = []
       value.forEach(function (item) {
@@ -65,7 +66,56 @@ window.__ModuleLoader__.load({
         seen[name] = true
         out.push(name)
       })
-      return out.length === 0 ? DEFAULT_TOOLCHAIN_COMMANDS.slice() : out
+      return out
+    }
+
+    function cleanToolchainOverrides(addedValue, removedValue) {
+      var removed = normalizeToolchainList(removedValue).filter(function (name) {
+        return DEFAULT_TOOLCHAIN_COMMANDS.indexOf(name) >= 0
+      })
+      var removedSet = Object.create(null)
+      removed.forEach(function (name) { removedSet[name] = true })
+      var added = normalizeToolchainList(addedValue).filter(function (name) {
+        return DEFAULT_TOOLCHAIN_COMMANDS.indexOf(name) < 0 && removedSet[name] !== true
+      })
+      return { added: added, removed: removed }
+    }
+
+    function toolchainOverridesFromLegacy(value) {
+      var legacy = normalizeToolchainList(value)
+      if (legacy.length === 0) return { added: [], removed: [] }
+      var legacySet = Object.create(null)
+      legacy.forEach(function (name) { legacySet[name] = true })
+      var defaults = Object.create(null)
+      DEFAULT_TOOLCHAIN_COMMANDS.forEach(function (name) { defaults[name] = true })
+      var oldDefaults = Object.create(null)
+      LEGACY_DEFAULT_TOOLCHAIN_COMMANDS.forEach(function (name) { oldDefaults[name] = true })
+      return cleanToolchainOverrides(
+        legacy.filter(function (name) { return defaults[name] !== true }),
+        LEGACY_DEFAULT_TOOLCHAIN_COMMANDS.filter(function (name) { return legacySet[name] !== true && oldDefaults[name] === true }),
+      )
+    }
+
+    function toolchainOverridesFromFields(source, fallback) {
+      var added = source && Array.isArray(source.toolchainAddedCommands) ? source.toolchainAddedCommands : undefined
+      var removed = source && Array.isArray(source.toolchainRemovedCommands) ? source.toolchainRemovedCommands : undefined
+      if (added === undefined && removed === undefined) {
+        added = fallback && Array.isArray(fallback.toolchainAddedCommands) ? fallback.toolchainAddedCommands : undefined
+        removed = fallback && Array.isArray(fallback.toolchainRemovedCommands) ? fallback.toolchainRemovedCommands : undefined
+      }
+      if (added !== undefined || removed !== undefined) return cleanToolchainOverrides(added, removed)
+      var legacy = source && Array.isArray(source.toolchainCommands)
+        ? source.toolchainCommands
+        : (fallback && Array.isArray(fallback.toolchainCommands) ? fallback.toolchainCommands : undefined)
+      return toolchainOverridesFromLegacy(legacy)
+    }
+
+    function effectiveToolchainCommands(overrides) {
+      var removed = Object.create(null)
+      overrides.removed.forEach(function (name) { removed[name] = true })
+      var out = DEFAULT_TOOLCHAIN_COMMANDS.filter(function (name) { return removed[name] !== true })
+      overrides.added.forEach(function (name) { out.push(name) })
+      return out
     }
     var ONBOARD_DISMISSED = 'dsh-session-cloudsync.onboarding.dismissed'
     var AGREEMENT_ACCEPTED_KEY = 'dsh-session-cloudsync.agreement.accepted'
@@ -1326,6 +1376,7 @@ window.__ModuleLoader__.load({
     function fieldsFrom(value, setup) {
       var source = value || {}
       var fallback = setup || {}
+      var toolchainOverrides = toolchainOverridesFromFields(source, fallback)
       return {
         serverUrl: source.serverUrl !== undefined ? source.serverUrl : (fallback.serverUrl || ''),
         deviceName: source.deviceName !== undefined ? source.deviceName : (fallback.deviceName || ''),
@@ -1335,9 +1386,8 @@ window.__ModuleLoader__.load({
         autoSync: source.autoSync !== undefined ? source.autoSync === true : fallback.autoSync === true,
         intervalMs: source.intervalMs !== undefined ? source.intervalMs : (fallback.intervalMs || 60000),
         includeSubagents: source.includeSubagents !== undefined ? source.includeSubagents !== false : fallback.includeSubagents !== false,
-        toolchainCommands: Array.isArray(source.toolchainCommands)
-          ? source.toolchainCommands.slice()
-          : (Array.isArray(fallback.toolchainCommands) ? fallback.toolchainCommands.slice() : DEFAULT_TOOLCHAIN_COMMANDS.slice()),
+        toolchainAddedCommands: toolchainOverrides.added.slice(),
+        toolchainRemovedCommands: toolchainOverrides.removed.slice(),
         toolchainAuthored: Array.isArray(source.toolchainAuthored)
           ? source.toolchainAuthored.map(function (item) { return Object.assign({}, item) })
           : (Array.isArray(fallback.toolchainAuthored) ? fallback.toolchainAuthored.map(function (item) { return Object.assign({}, item) }) : []),
@@ -2318,7 +2368,8 @@ window.__ModuleLoader__.load({
       var commandDraft = draftPair[0]
       var setCommandDraft = draftPair[1]
       var authored = Array.isArray(props.fields.toolchainAuthored) ? props.fields.toolchainAuthored : []
-      var commands = Array.isArray(props.fields.toolchainCommands) ? props.fields.toolchainCommands : DEFAULT_TOOLCHAIN_COMMANDS
+      var overrides = cleanToolchainOverrides(props.fields.toolchainAddedCommands, props.fields.toolchainRemovedCommands)
+      var commands = effectiveToolchainCommands(overrides)
 
       function load(refresh) {
         setFacts(function (previous) { return { loading: true, data: previous.data, error: null } })
@@ -2348,18 +2399,29 @@ window.__ModuleLoader__.load({
       }
 
       function removeCommand(name) {
-        props.set('toolchainCommands', commands.filter(function (item) { return item !== name }))
+        if (DEFAULT_TOOLCHAIN_COMMANDS.indexOf(name) >= 0) {
+          if (overrides.removed.indexOf(name) < 0) {
+            props.set('toolchainRemovedCommands', overrides.removed.concat([name]))
+          }
+        } else {
+          props.set('toolchainAddedCommands', overrides.added.filter(function (item) { return item !== name }))
+        }
       }
 
       function addCommand() {
         var name = commandDraft.trim()
         if (!TOOLCHAIN_NAME_RE.test(name) || commands.indexOf(name) >= 0) return
-        props.set('toolchainCommands', commands.concat([name]))
+        if (DEFAULT_TOOLCHAIN_COMMANDS.indexOf(name) >= 0) {
+          props.set('toolchainRemovedCommands', overrides.removed.filter(function (item) { return item !== name }))
+        } else {
+          props.set('toolchainAddedCommands', overrides.added.concat([name]))
+        }
         setCommandDraft('')
       }
 
       function resetCommands() {
-        props.set('toolchainCommands', DEFAULT_TOOLCHAIN_COMMANDS.slice())
+        props.set('toolchainAddedCommands', [])
+        props.set('toolchainRemovedCommands', [])
       }
 
       var data = factsState.data
@@ -2405,7 +2467,7 @@ window.__ModuleLoader__.load({
             }),
             h('button', { className: 'dssync-pill', type: 'button', disabled: props.disabled, onClick: addCommand }, '添加命令'),
             h('button', { className: 'dssync-pill', type: 'button', disabled: props.disabled, onClick: resetCommands }, '恢复默认')),
-          h('div', { className: 'hint' }, '只探测命令名，不解析路径参数；删除全部后保存会恢复默认列表。')),
+          h('div', { className: 'hint' }, '只探测命令名，不解析路径参数；删除默认命令会记为排除项，「恢复默认」会清空增删覆盖。')),
 
         h('div', { className: 'dssync-field' },
           h('label', null, '自定义工具链'),
@@ -2543,7 +2605,7 @@ window.__ModuleLoader__.load({
           setMessage({ bad: true, text: error.message })
           return false
         }
-        var commands = normalizeToolchainCommands(fields.toolchainCommands)
+        var toolchainOverrides = cleanToolchainOverrides(fields.toolchainAddedCommands, fields.toolchainRemovedCommands)
         var ops = [
           ...serverLocked ? [] : [{ op: 'set', path: ['serverUrl'], value: String(fields.serverUrl || '').trim() }],
 
@@ -2551,7 +2613,8 @@ window.__ModuleLoader__.load({
           { op: 'set', path: ['autoSync'], value: fields.autoSync === true },
           { op: 'set', path: ['intervalMs'], value: Math.max(5000, Number(fields.intervalMs) || 60000) },
           { op: 'set', path: ['includeSubagents'], value: fields.includeSubagents === true },
-          { op: 'set', path: ['toolchainCommands'], value: commands },
+          { op: 'set', path: ['toolchainAddedCommands'], value: toolchainOverrides.added },
+          { op: 'set', path: ['toolchainRemovedCommands'], value: toolchainOverrides.removed },
           { op: 'set', path: ['toolchainAuthored'], value: authored },
         ]
         var accepted = await form.mutate(ops, revision)
@@ -2641,6 +2704,7 @@ window.__ModuleLoader__.load({
       }
 
       function exportConfig() {
+        var exportedOverrides = cleanToolchainOverrides(fields.toolchainAddedCommands, fields.toolchainRemovedCommands)
         var payload = {
           format: 'dsh-session-cloudsync/config',
           version: 1,
@@ -2651,7 +2715,8 @@ window.__ModuleLoader__.load({
             autoSync: fields.autoSync === true,
             intervalMs: Math.max(5000, Number(fields.intervalMs) || 60000),
             includeSubagents: fields.includeSubagents === true,
-            toolchainCommands: normalizeToolchainCommands(fields.toolchainCommands),
+            toolchainAddedCommands: exportedOverrides.added,
+            toolchainRemovedCommands: exportedOverrides.removed,
             toolchainAuthored: normalizeAuthoredToolchain(fields.toolchainAuthored),
           },
         }
@@ -2690,7 +2755,15 @@ window.__ModuleLoader__.load({
           if (Number.isFinite(interval) && interval > 0) next.intervalMs = Math.min(86400000, Math.max(5000, interval))
           if (typeof config.includeSubagents === 'boolean') next.includeSubagents = config.includeSubagents
           try {
-            if (Array.isArray(config.toolchainCommands)) next.toolchainCommands = normalizeToolchainCommands(config.toolchainCommands)
+            if (Array.isArray(config.toolchainAddedCommands) || Array.isArray(config.toolchainRemovedCommands)) {
+              var importedOverrides = cleanToolchainOverrides(config.toolchainAddedCommands, config.toolchainRemovedCommands)
+              next.toolchainAddedCommands = importedOverrides.added
+              next.toolchainRemovedCommands = importedOverrides.removed
+            } else if (Array.isArray(config.toolchainCommands)) {
+              var legacyOverrides = toolchainOverridesFromLegacy(config.toolchainCommands)
+              next.toolchainAddedCommands = legacyOverrides.added
+              next.toolchainRemovedCommands = legacyOverrides.removed
+            }
             if (Array.isArray(config.toolchainAuthored)) next.toolchainAuthored = normalizeAuthoredToolchain(config.toolchainAuthored)
           } catch (error) {
             throw new Error('工具链配置不合法：' + error.message)

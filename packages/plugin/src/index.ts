@@ -27,7 +27,7 @@ import {
   type SessionStoreLike,
   type ProjectionWarmInput,
 } from './projection-warm.ts'
-import { DeviceIdentityCache, LocalEnvironment, DEFAULT_TOOLCHAIN_COMMANDS, sanitizeAuthoredToolchain, type EnvironmentFacts, type ShellServiceLike } from './device-info.ts'
+import { DeviceIdentityCache, LocalEnvironment, sanitizeAuthoredToolchain, toolchainOverridesForCommands, resolveToolchainCommands, type EnvironmentFacts, type ShellServiceLike } from './device-info.ts'
 import { registerEnvTool, type ToolsServiceLike } from './env-tool.ts'
 import { registerToolchainTool, type ToolchainToolService } from './toolchain-tool.ts'
 import { deviceChangeMessage, prependDeviceChange, shouldInjectDeviceNotice, type SessionEventLike } from './device-notice.ts'
@@ -211,8 +211,12 @@ export interface Config {
   requestTimeoutMs?: number
   /** 是否注册本机环境事实工具（默认开）；关闭后设备切换提示也关闭。 */
   envTool?: boolean
-  /** 环境工具探测的工具链命令白名单；默认见 `DEFAULT_TOOLCHAIN_COMMANDS`。 */
+  /** 旧版完整工具链白名单；仅用于读取旧配置迁移，新配置写 toolchainAddedCommands/toolchainRemovedCommands。 */
   toolchainCommands?: string[]
+  /** 当前默认工具链之外新增探测的命令。 */
+  toolchainAddedCommands?: string[]
+  /** 从当前默认工具链中移除的命令。 */
+  toolchainRemovedCommands?: string[]
   /** 手工维护的工具链（用于不在 PATH 里的工具）；同名时优先于自动探测。 */
   toolchainAuthored?: {
     name: string
@@ -244,7 +248,11 @@ export const Config = z.object({
   batchBytes: z.number().min(1024).default(256 * 1024).volatile(),
   requestTimeoutMs: z.number().min(1000).default(10_000).volatile(),
   envTool: z.boolean().default(true).volatile(),
-  toolchainCommands: z.array(z.string()).default([...DEFAULT_TOOLCHAIN_COMMANDS]).volatile(),
+  // 这三个字段缺省时必须保持 undefined：旧配置没有 added/removed，
+  // 才能和“用户已经把增删项清空”区分开。
+  toolchainCommands: z.union([z.array(z.string()), z.const(undefined)]).volatile(),
+  toolchainAddedCommands: z.union([z.array(z.string()), z.const(undefined)]).volatile(),
+  toolchainRemovedCommands: z.union([z.array(z.string()), z.const(undefined)]).volatile(),
   toolchainAuthored: z.array(z.object({
     name: z.string(),
     path: z.string(),
@@ -395,7 +403,12 @@ export function apply(ctx: Context, config: Config): void {
   let requestTimeoutMs = readVolatile<number>(config.requestTimeoutMs) ?? 10_000
   let envToolEnabled = readVolatile<boolean>(config.envTool) !== false
   let notesEnabled = readVolatile<boolean>(config.notes) !== false
-  let toolchainCommands = sanitizeCommandList(readVolatile<unknown>(config.toolchainCommands))
+  const initialToolchain = resolveToolchainCommands({
+    legacy: readVolatile<unknown>(config.toolchainCommands),
+    added: readVolatile<unknown>(config.toolchainAddedCommands),
+    removed: readVolatile<unknown>(config.toolchainRemovedCommands),
+  })
+  let toolchainCommands: readonly string[] = initialToolchain.commands
   let toolchainAuthored = sanitizeAuthoredToolchain(readVolatile<unknown>(config.toolchainAuthored))
   // 每次 DSH 进程启动生成一次；同一进程内 lease/append 复用，重启后换新值。
   const clientId = randomBytes(16).toString('hex')
@@ -447,24 +460,6 @@ export function apply(ctx: Context, config: Config): void {
     fetch: identityFetch,
   }), logger)
 
-  /**
-   * 读取工具链命令白名单；缺省或非法值退回默认列表。
-   * @param value - 配置里的原始数组。
-   * @returns 合法的命令名列表（保持顺序、去重）。
-   */
-  function sanitizeCommandList(value: unknown): string[] {
-    const fallback = [...DEFAULT_TOOLCHAIN_COMMANDS]
-    if (!Array.isArray(value)) return fallback
-    const seen = new Set<string>()
-    for (const item of value) {
-      if (typeof item !== 'string') continue
-      const name = item.trim()
-      if (!/^[A-Za-z0-9][A-Za-z0-9._+-]{0,39}$/u.test(name) || seen.has(name)) continue
-      seen.add(name)
-    }
-    return seen.size === 0 ? fallback : [...seen]
-  }
-
   let scheduler: SyncScheduler | undefined
 
   /**
@@ -487,8 +482,12 @@ export function apply(ctx: Context, config: Config): void {
     batchBytes = readVolatile<number>(config.batchBytes) ?? 256 * 1024
     requestTimeoutMs = readVolatile<number>(config.requestTimeoutMs) ?? 10_000
     envToolEnabled = readVolatile<boolean>(config.envTool) !== false
-  notesEnabled = readVolatile<boolean>(config.notes) !== false
-    toolchainCommands = sanitizeCommandList(readVolatile<unknown>(config.toolchainCommands))
+    notesEnabled = readVolatile<boolean>(config.notes) !== false
+    toolchainCommands = resolveToolchainCommands({
+      legacy: readVolatile<unknown>(config.toolchainCommands),
+      added: readVolatile<unknown>(config.toolchainAddedCommands),
+      removed: readVolatile<unknown>(config.toolchainRemovedCommands),
+    }).commands
     toolchainAuthored = sanitizeAuthoredToolchain(readVolatile<unknown>(config.toolchainAuthored))
     debug = envDevLogUrl !== '' || readVolatile<boolean>(config.debug) === true
     devLogUrl = envDevLogUrl !== ''
@@ -1393,12 +1392,18 @@ export function apply(ctx: Context, config: Config): void {
   }
 
   /** 写本机工具链配置；agent 下载完工具后可登记，路径不会被我们执行。 */
-  const writeToolchainSetting = async (key: 'toolchainAuthored' | 'toolchainCommands', value: unknown): Promise<EnvironmentFacts> => {
+  const writeToolchainSettings = async (
+    updates: readonly { readonly key: 'toolchainAuthored' | 'toolchainAddedCommands' | 'toolchainRemovedCommands'; readonly value: unknown }[],
+  ): Promise<EnvironmentFacts> => {
     const settings = settingsService()
     if (settings === undefined || settings.writable === false) throw new Error('设置服务不可写，无法保存工具链配置')
     const descriptor = settings.describe({ redactSecrets: true }).find((entry) => entry.ns.includes('session-cloudsync'))
     if (descriptor === undefined) throw new Error('找不到 session-cloudsync 设置')
-    await settings.mutate(descriptor.ns, [{ op: 'set', path: [key], value }], descriptor.revision)
+    await settings.mutate(descriptor.ns, updates.map((update) => ({
+      op: 'set' as const,
+      path: [update.key],
+      value: update.value,
+    })), descriptor.revision)
     refreshConfig()
     return await localEnvironment.facts({ refresh: true })
   }
@@ -1415,13 +1420,13 @@ export function apply(ctx: Context, config: Config): void {
       const next = toolchainAuthored.filter((entry) => entry.name.toLowerCase() !== lower)
       next.push({ name, path, ...version === '' ? {} : { version: version.slice(0, 120) } })
       if (next.length > 32) throw new Error('自定义工具最多 32 个')
-      return await writeToolchainSetting('toolchainAuthored', next)
+      return await writeToolchainSettings([{ key: 'toolchainAuthored', value: next }])
     },
     remove: async (name) => {
       const lower = name.trim().toLowerCase()
       const next = toolchainAuthored.filter((entry) => entry.name.toLowerCase() !== lower)
       if (next.length === toolchainAuthored.length) throw new Error(`没有登记名为 ${name} 的工具`)
-      return await writeToolchainSetting('toolchainAuthored', next)
+      return await writeToolchainSettings([{ key: 'toolchainAuthored', value: next }])
     },
     setCommands: async (commands) => {
       const seen = new Set<string>()
@@ -1432,7 +1437,11 @@ export function apply(ctx: Context, config: Config): void {
         seen.add(name)
         next.push(name)
       }
-      return await writeToolchainSetting('toolchainCommands', next)
+      const overrides = toolchainOverridesForCommands(next)
+      return await writeToolchainSettings([
+        { key: 'toolchainAddedCommands', value: [...overrides.added] },
+        { key: 'toolchainRemovedCommands', value: [...overrides.removed] },
+      ])
     },
   }
 

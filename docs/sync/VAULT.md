@@ -446,15 +446,18 @@ note_read   { id, history? } → {
 **本机环境工具**（V4）：名字按 `get_env` → `this_env` → `dscs_env` 的顺序取第一个未被占用的
 （`ctx.tools.get()` 探测 + 注册 try/catch）；全部被占用时只告警，不注册工具、也不注入切换提示，
 提示文案里的工具名始终取实际注册成功的那个。代价是占用 `get_env` 这类通用名会让后加载的同名插件注册
-失败——这是选名顺序的已知取舍。插件配置 `envTool`（默认开）关闭工具与提示；`toolchainCommands`
-覆盖探测白名单（默认 node/npm/pnpm/git/python/uv/dotnet/java/javac/mvn/go/rustc/cargo/gcc/g++/cmake）。
+失败——这是选名顺序的已知取舍。插件配置 `envTool`（默认开）关闭工具与提示；
+`toolchainAddedCommands` / `toolchainRemovedCommands` 在当前代码默认列表上做增删覆盖，默认列表为
+node/npm/pnpm/git/python/uv/dotnet/java/javac/mvn/go/rustc/cargo/gcc/g++/cmake。
+旧版 `toolchainCommands` 只作为兼容迁移输入，新配置不再写完整白名单；以后新增默认命令会自动进入
+未被用户排除的旧配置。
 
 工具只读本机、不发网络请求（工具链探测走宿主 `ctx.shell`，受执行器超时/沙箱约束），输出：设备名/设备 id、
 OS/arch/release、DSH 版本与 profile、Node、会话格式版本、工具链版本与路径、本机工作区映射。
 
 工具链分两源：
 
-- `auto`：按 `toolchainCommands` 白名单（默认 node/npm/pnpm/git/python/uv/dotnet/java/javac/mvn/go/rustc/cargo/gcc/g++/cmake）从 PATH 探测；
+- `auto`：按“代码默认列表 + `toolchainAddedCommands` − `toolchainRemovedCommands`”从 PATH 探测；旧配置的完整 `toolchainCommands` 会按旧默认集合换算成增删覆盖；
 - `authored`：本机 config 的 `toolchainAuthored` 手工条目，用于不在 PATH 里的工具，形如
   `{ name, path, version? }`。同名时 `authored` 优先，自动探测跳过该名字；`path` 不执行，
   `version` 手填，缺失时显示 `unknown`。
@@ -683,7 +686,7 @@ base64url(HMAC-SHA256(vaultKey, "workspace|" + canonicalWorkspacePath)).slice(0,
   此时只对固定白名单的版本/路径查询命令按错误提示降级为 `danger-full-access`
   重试一次，仍不执行自定义路径或安装命令。
 - Agent 工具 `toolchain_manage`（后备名 `dscs_toolchain`）：`list` 查看探测结果，
-  `add` 登记用户让它下载/安装的工具，`remove` 删除登记，`set-commands` 改自动探测命令；
+  `add` 登记用户让它下载/安装的工具，`remove` 删除登记，`set-commands` 按完整列表重设增删覆盖；
   只写本机配置，不执行 `path`，不代替 shell 安装。
 
 ## 9. UI 形态

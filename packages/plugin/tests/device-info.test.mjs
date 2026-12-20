@@ -9,6 +9,9 @@ import {
   LocalEnvironment,
   detectDshVersion,
   sanitizeAuthoredToolchain,
+  resolveToolchainCommands,
+  toolchainOverridesForCommands,
+  toolchainOverridesFromLegacy,
 } from '../src/device-info.ts'
 
 /** 造一个返回固定 JSON 的假 fetch。 */
@@ -61,6 +64,50 @@ function environmentOf(overrides = {}) {
     },
   }
 }
+
+test('工具链配置：旧默认白名单自动获得新增默认项', () => {
+  const resolved = resolveToolchainCommands({
+    legacy: ['node', 'npm', 'pnpm', 'git', 'python', 'uv'],
+  })
+  assert.deepEqual(resolved.commands, [...DEFAULT_TOOLCHAIN_COMMANDS])
+  assert.deepEqual(resolved.added, [])
+  assert.deepEqual(resolved.removed, [])
+})
+
+test('工具链配置：旧自定义列表保留新增和删除意图，并补入未来默认项', () => {
+  const legacy = ['node', 'npm', 'git', 'python', 'dotnet', 'java', 'zig']
+  const overrides = toolchainOverridesFromLegacy(legacy)
+  assert.deepEqual(overrides.added, ['zig'])
+  assert.deepEqual(overrides.removed, ['pnpm', 'uv'])
+  const resolved = resolveToolchainCommands({ legacy })
+  assert.ok(resolved.commands.includes('zig'))
+  assert.ok(!resolved.commands.includes('pnpm'))
+  assert.ok(!resolved.commands.includes('uv'))
+  assert.ok(resolved.commands.includes('javac'))
+  assert.ok(resolved.commands.includes('cmake'))
+})
+
+test('工具链配置：新覆盖字段优先并清理默认/移除冲突', () => {
+  const resolved = resolveToolchainCommands({
+    legacy: ['node'],
+    added: ['zig', 'javac', 'zig'],
+    removed: ['uv', 'not-a-default'],
+  })
+  assert.deepEqual(resolved.added, ['zig'])
+  assert.deepEqual(resolved.removed, ['uv'])
+  assert.ok(resolved.commands.includes('javac'))
+  assert.ok(resolved.commands.includes('zig'))
+  assert.ok(!resolved.commands.includes('uv'))
+})
+
+test('工具链配置：完整命令列表可换算成增删覆盖', () => {
+  const overrides = toolchainOverridesForCommands(['node', 'zig'])
+  assert.deepEqual(overrides.added, ['zig'])
+  assert.ok(overrides.removed.includes('g++'))
+  assert.ok(!overrides.removed.includes('node'))
+  const resolved = resolveToolchainCommands({ added: overrides.added, removed: overrides.removed })
+  assert.deepEqual(resolved.commands, ['node', 'zig'])
+})
 
 test('默认工具链：包含本机常见的其他语言工具链，并允许 g++ 这类命令名', () => {
   for (const name of ['dotnet', 'java', 'javac', 'mvn', 'go', 'rustc', 'cargo', 'gcc', 'g++', 'cmake']) {

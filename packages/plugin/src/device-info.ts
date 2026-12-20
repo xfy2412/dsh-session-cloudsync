@@ -158,6 +158,115 @@ const PROBE_TIMEOUT_MS = 3_000
 const PROBE_CONCURRENCY = 2
 const SAFE_COMMAND_NAME = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,39}$/u
 const MAX_AUTHORED_TOOLCHAIN = 32
+const LEGACY_DEFAULT_TOOLCHAIN_COMMANDS = ['node', 'npm', 'pnpm', 'git', 'python', 'uv'] as const
+
+/**
+ * 规范工具链命令列表；不是数组时返回 undefined，空数组保留以免和缺省混淆。
+ * @param value - 配置里的原始值。
+ * @returns 去重后的合法命令名。
+ */
+function sanitizeToolchainCommandList(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string') continue
+    const name = item.trim()
+    if (!SAFE_COMMAND_NAME.test(name) || seen.has(name)) continue
+    seen.add(name)
+    result.push(name)
+  }
+  return result
+}
+
+/**
+ * 把旧版完整白名单换算成相对当前默认值的增删覆盖。
+ *
+ * 旧版没有“默认之外新增”的概念，所以按旧默认集合推断：旧默认里被删掉的
+ * 命令记入 removed，旧列表里不在当前默认集合中的命令记入 added；新版本才
+ * 引入的默认命令不会被误标成用户删除。
+ * @param legacy - 旧版 toolchainCommands 的值。
+ * @returns 相对当前默认列表的 added / removed。
+ */
+export function toolchainOverridesFromLegacy(legacy: unknown): {
+  readonly added: readonly string[]
+  readonly removed: readonly string[]
+} {
+  const desired = sanitizeToolchainCommandList(legacy)
+  if (desired === undefined || desired.length === 0) return { added: [], removed: [] }
+  const desiredSet = new Set(desired)
+  const currentDefaults = new Set<string>(DEFAULT_TOOLCHAIN_COMMANDS)
+  const legacyDefaults = new Set<string>(LEGACY_DEFAULT_TOOLCHAIN_COMMANDS)
+  return {
+    added: desired.filter((name) => !currentDefaults.has(name)),
+    removed: [...legacyDefaults].filter((name) => !desiredSet.has(name)),
+  }
+}
+
+/**
+ * 把“完整命令列表”换算成相对当前默认值的增删覆盖，供 toolchain_manage 使用。
+ * @param commands - 期望生效的命令列表。
+ * @returns 相对当前默认列表的 added / removed。
+ */
+export function toolchainOverridesForCommands(commands: unknown): {
+  readonly added: readonly string[]
+  readonly removed: readonly string[]
+} {
+  const desired = sanitizeToolchainCommandList(commands)
+  if (desired === undefined || desired.length === 0) return { added: [], removed: [] }
+  const desiredSet = new Set(desired)
+  const defaults = new Set<string>(DEFAULT_TOOLCHAIN_COMMANDS)
+  return {
+    added: desired.filter((name) => !defaults.has(name)),
+    removed: [...defaults].filter((name) => !desiredSet.has(name)),
+  }
+}
+
+/** 工具链命令覆盖的解析结果。 */
+export interface ResolvedToolchainCommands {
+  /** 实际要探测的命令列表；默认项在前，自定义新增项在后。 */
+  readonly commands: readonly string[]
+  /** 规范后的用户新增项。 */
+  readonly added: readonly string[]
+  /** 规范后的用户删除项。 */
+  readonly removed: readonly string[]
+}
+
+/**
+ * 解析当前配置：新覆盖字段优先；都没有时按旧白名单迁移；否则使用默认列表。
+ * @param input - legacy / added / removed 三个原始配置值。
+ * @returns 生效命令列表和规范后的覆盖集合。
+ */
+export function resolveToolchainCommands(input: {
+  readonly legacy?: unknown
+  readonly added?: unknown
+  readonly removed?: unknown
+}): ResolvedToolchainCommands {
+  const addedInput = sanitizeToolchainCommandList(input.added)
+  const removedInput = sanitizeToolchainCommandList(input.removed)
+  const hasOverrides = addedInput !== undefined || removedInput !== undefined
+  const migrated = hasOverrides ? {
+    added: addedInput ?? [],
+    removed: removedInput ?? [],
+  } : toolchainOverridesFromLegacy(input.legacy)
+  const defaults = DEFAULT_TOOLCHAIN_COMMANDS as readonly string[]
+  const defaultSet = new Set(defaults)
+  const removed = [...new Set(migrated.removed.filter((name) => defaultSet.has(name)))]
+  const removedSet = new Set(removed)
+  const added: string[] = []
+  for (const name of migrated.added) {
+    if (added.includes(name) || defaultSet.has(name) || removedSet.has(name)) continue
+    added.push(name)
+  }
+  return {
+    commands: [
+      ...defaults.filter((name) => !removedSet.has(name)),
+      ...added,
+    ],
+    added,
+    removed,
+  }
+}
 
 /**
  * 校验并归一化手工工具链条目。

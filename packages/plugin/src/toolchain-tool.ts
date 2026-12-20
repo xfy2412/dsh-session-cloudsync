@@ -1,7 +1,7 @@
 /**
  * Agent 管理工具链的宿主工具：查看探测结果，或登记下载好的自定义工具。
  *
- * 只改本机配置里的 `toolchainAuthored` / `toolchainCommands`，不执行路径、
+ * 只改本机配置里的 `toolchainAuthored` 及工具链增删覆盖，不执行路径、
  * 不安装工具；实际下载/安装仍由 agent 用 shell 完成。
  *
  * @module dsh-session-cloudsync/toolchain-tool
