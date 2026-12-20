@@ -1,6 +1,6 @@
 # 术语表
 
-> 状态：约定文档（2026-10-21；2026-12-19 按插件 0.1.8 校正）。
+> 状态：约定文档（2026-10-21；2026-12-20 按插件 0.1.8 校正）。
 > 本文只解释词义，不是协议规范；冲突时以 [RECONCILE.md](../sync/RECONCILE.md)、
 > [CWD.md](../architecture/CWD.md)、[VAULT.md](../sync/VAULT.md)、[PROTOCOL.md](../architecture/PROTOCOL.md) 为准。
 
@@ -98,6 +98,9 @@ sessionId + createdAt + formatVersion
 | **default auto / 默认自动** | 已勾选根会话的普通同步不逐次确认，只有冲突/未映射/仅本地才提示 |
 | **round / 轮数** | 只用于 UI 展示；不能替代 `lastSeq` 做同步判断 |
 
+> 随 plugin 0.1.9 计划引入的 `plan.*` / `exec.*` / `resolution.*` 分层命名见
+> [会话状态分层与重构](../plans/0.2.0-STATE-REFACTOR.md)；当前仍列现行术语，实现后统一替换。
+
 ## 4. 工作区与路径
 
 | 术语 | 说明 |
@@ -169,11 +172,13 @@ sessionId + createdAt + formatVersion
 |---|---|
 | **deviceId** | 设备 token 派生的设备标识 |
 | **device token** | 设备 API 的 Bearer token |
-| **L1** | 会话数据（sessions/attachments 等） |
-| **L2** | 设备台账（OS、DSH/插件版本、会话格式、最后在线；不含本机工具链/路径） |
-| **L3** | agent 笔记（append-only） |
-| **Vault** | L2/L3 的加密旁路存储，与会话同步分开 |
+| **会话数据** | 会话事件、附件等同步数据 |
+| **设备台账** | 设备名、OS、DSH/插件版本、会话格式、最后在线（不含本机工具链/路径） |
+| **agent 笔记** | append-only 笔记，scope=session/workspace/global × storage=device/vault |
+| **Vault** | 设备台账与 agent 笔记的加密旁路存储，与会话同步分开 |
 | **DSH** | DeepSeek Harness，本插件运行的宿主 |
+
+> 历史文档中的 `L1`/`L2`/`L3` 分别指会话数据/设备台账/agent 笔记；当前统一使用上表名称。
 
 ## 9. 容易混淆的三组词
 
@@ -190,5 +195,5 @@ sessionId + createdAt + formatVersion
 | **同步气泡** | 顶部常驻入口；本轮任务表、进度带（本机 ↔ 服务端）、「立即同步」与「设置」 |
 | **底部会话状态条** | `shell.bottom` 上跟随当前会话的状态条；本地/远端末序号、差值细条、单会话推送、上传开关、附件面板、详情弹窗、收起 |
 | **行标记** | 侧栏会话行前显示 `↑` / `↓` / `!` / `…` / `↻`，分别表示正在上传/下载/需要处理/应用云端写入/未闭合尾巴或安全边界落后 |
-| **远端领先** | 本机落后于远端。会话已打开时写句柄被 DSH 占用，本机无法拉取，只能关闭会话后再同步 |
+| **远端领先** | 本机落后于远端。会话被 DSH 官方打开后，关闭/切换会话不会释放写句柄；需靠启动/计划期 hold 抢占，或在重启 DSH/宿主释放后重试 |
 | **空闲文案** | 气泡任务列表为空时显示的一句话；每次列表清空换一句，纯本地 |

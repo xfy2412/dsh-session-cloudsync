@@ -1,60 +1,169 @@
-# 里程碑与当前状态
+# 当前状态与路线图
 
-> 当前真值，2026-12-19。以本文件为准。
+> 当前真值：2026-12-20。本文只区分已发布、代码已实现待发布、未实现计划和暂缓/非目标。
+> 不再把历史工作分解编号当作当前能力、版本或验收口径。
 
-```
-M0 免重启 ingest → M1 shared 基础 → M2 自部署服务端 → M3 插件同步 → M4 自动化/故障/客户端防护
-                                                              → Vault V0–V4（先行）
-```
+## 1. 当前版本
 
-| 阶段 | 内容 | 状态 |
+- 已发布插件：`0.1.8`
+- 已发布服务端：`0.1.6`
+- 当前开发目标：插件 `0.1.9`；后续为服务端 `0.1.7`、插件 `0.1.10`、`0.2.0`。
+- 发布边界：
+  - 插件 `0.1.9` 包含全部插件侧工作，在 server `0.1.6` 上验收；
+  - 服务端 `0.1.7` 只提供兼容增量 API；
+  - 插件 `0.1.10` 只消费必须依赖 server `0.1.7` API 的能力；
+  - `0.2.0` 只做必须依赖盒子/keybox/独立附件索引等破坏性新机制的切换。
+
+## 2. 已实现能力
+
+| 领域 | 当前已具备 |
+|---|---|
+| 同步核心 | 事件批次传输、端到端加密、推送/拉取、单会话推送、手动与自动同步、幂等 append、批量 blob 与 zstd、断网降级 |
+| 同步安全 | 开放尾与 `safeThroughSeq`、apply journal 与启动补完、历史分叉检测、`accept-remote`/`local-only` 用户决定、跨设备 raw 共享前缀校验 |
+| 客户端防护 | 同步气泡、底部会话状态条、详情卡片、composer 与列表打开保护、侧栏行标记、同步设置与配置导入导出 |
+| Vault 与设备协作 | 设备台账与令牌、工作区 profile/绑定/上传白名单、设备级插件版本快照与版本矩阵、对端设备列表、安装/升级逐项确认（降级/移除仍为手工命令） |
+| 本机环境 | `get_env`（含后备名）、`authored` 工具链、工具链增删覆盖模型、设备切换提示、本机工具链与路径不上传台账 |
+| Agent 笔记 | 右侧栏笔记 tab、session/workspace/global × device/vault 四种 scope/storage、笔记注入、`note_write` / `note_search` / `note_read`；保留策略暂缓 |
+| 附件 | 端到端加密附件同步、批次索引、拉取前补齐、「检查附件」修复、历史 `no-index` 附件补传与附件面板 |
+| 服务端 | 自部署服务端、设备 token、blob/manifest/租约、墓碑、会话快照、批量 blob、zstd、配额、管理员初始化与管理台；设备 API v2-only（`PROTOCOL_VERSION=3`） |
+
+### 代码已实现，待随插件 0.1.9 发布
+
+- 读接口接入：`/summary` + `/batches` 分页、批量读取 header blob、元数据缓存、规划补读并发上限 4；
+- receipt v2 持久化与按需尾部批次读取，完整 manifest 回退；
+- `remoteAttachmentCount` 热态快速路径；
+- 请求数/阶段观测计数；
+- `note_read` 不重复返回最新笔记正文；
+- 工具链默认列表由代码提供，配置只保存 added/removed 覆盖；旧 `toolchainCommands` 仅作兼容输入。
+
+## 3. 未实现 / 计划
+
+### 插件 0.1.9（计划中，纯插件侧）
+
+- **会话状态分层与重构**：`plan.*` / `exec.*` / `resolution.*` 新状态模型，客户端切换与状态 `schemaVersion` 升版；详见 [0.2.0-STATE-REFACTOR.md](0.2.0-STATE-REFACTOR.md)。
+- **写句柄预占修复**：接通 controller 的 `hold` / `releaseHolds`；规划判定需要拉取后立即尝试 `open('write')`，不再用 `ctx.sessions.get` 跳过、不静默吞错误；hold 失败显式返回并保持远端领先与 composer 禁用。
+- **调度与释放**：pull 任务优先于 push，保留新子代理深度优先；pull 任务完成立即按会话释放写句柄并恢复 composer，不等待队列中其他任务。
+- **前端显示聚合**：执行阶段 `reading/planning/sealing/uploading/committing/downloading/applying/flushing/...` 统一映射为读取中/计算中/加密中/上传中/提交中等文案；`exec.write-owned` 显示“会话已被 DSH 打开”，不提示等待关闭。
+- **发布验收**：在 server `0.1.6` 上跑通读接口、状态分层、hold/composer 与恢复流程。
+
+### 服务端 0.1.7（计划中，兼容增量 API）
+
+- 通用 `flags(key, value, updated_at)` 表，供 0.2.0 迁移阶段标记；不做旧子代理树字段自动回填；
+- `/v2/sessions/:id/chain` 与 `/chain-digests` 全量链接口；
+- 会话变更发现、设备确认游标、`/v2/changes`、快照 revision 与保留清理；
+- `POST /v2/sessions/manifests` 批量 manifest；
+- 保持旧插件兼容，不改现有接口默认形状和 `/v2` 协议版本。
+
+### 插件 0.1.10（计划中，只消费 server 0.1.7 API）
+
+- 接入 `/chain` / `/chain-digests` 做可信增量校验；
+- 接入 changes 发现与 `changesCursor` 持久化/确认/过期回退；
+- 接入批量 manifest（多会话导入/首次同步）；
+- 所有新接口做 capability 门控，旧服务端回退现有路径。
+
+### 0.2.0（计划中，破坏性机制切换）
+
+- 账号盒子成为工作区名称、会话标题、父子/子代理关系和本机映射的索引；
+- 工作区名称不再写入 Vault `workspace/profile`，服务端会话语义不再使用 `workspaceKey`；
+- keybox、恢复码、旧主密钥复用或新主密钥重加密，以及一次性迁移脚本；
+- 独立附件索引表、旧帧绑定索引转换和旧索引清理；
+- 自部署服务端管理台在浏览器内解锁账号盒子；
+- 是否停止支持旧 `/v2` 客户端、是否保留兼容路径和是否启用 `/v3`，在 0.2.0 实施前决定。
+
+### 暂缓或非目标
+
+- 完整全局请求节奏控制：按实测决定，不作为 0.1.9 发布门槛（当前仅有规划补读局部并发 4）；
+- 完全冷启动（无 receipt、元数据与附件计数缓存）的请求量：取决于选中会话和附件数，不按热稳态个位数要求；
+- Agent 笔记压缩/保留策略；
+- 附件内容损坏修复与分片；
+- 服务端解密预览（需允许服务器解密，当前未实现）；
+- 停止旧客户端或升级旧插件：留到 0.2.0 实施前决定；
+- 公共多租户公益服：不在当前仓库范围，独立部署只共享插件对接协议。
+
+## 4. 当前优先级
+
+1. 完成并验收插件 `0.1.9`：状态分层、hold/composer 修复、前端阶段聚合，同时发布已实现的读接口/receipt v2/工具链/笔记修复；
+2. 实施服务端 `0.1.7` 的兼容增量 API；
+3. 由插件 `0.1.10` 只接入必须依赖这些 API 的能力；
+4. 按 [0.2.0 计划](0.2.0/README.md) 做盒子/keybox/附件索引切换；
+5. 暂缓项按实测和需求单独排期。
+
+## 5. 历史编号对照（查旧资料和代码注释用）
+
+历史编号不再是当前版本、功能状态或验收口径，但仍出现在旧文档、测试目录、源码注释和部分迁移/设计记录中。下面按旧文档还原它们的原义，并标出当前对应能力。
+
+### 5.1 M0–M5：插件早期里程碑
+
+| 编号 | 原始含义 | 当前对应 / 遗留位置 |
 |---|---|---|
-| **M0** | 免重启 ingest 实验：外部写入会话 + `attachSession`，运行中的客户端能看到 | ✅ 已完成；结论见 [tests/m0/README.md](../../tests/m0/README.md) |
-| **M1** | 骨架 + `shared`：帧工具、封帧/加密、协议类型、真实会话夹具、官方校验器 | ✅ 基础完成；帧工具保留给本地导出/兼容，**同步链已改为事件批次** |
-| **M2** | 自部署服务端：设备 token、blob、manifest、租约、append、墓碑、会话快照、批量 blob、zstd 封帧、配额、管理台、首次初始化 | ✅ 服务端已实现 v2-only（`PROTOCOL_VERSION=3`）；插件走 v2 路径、幂等 append、批量 blob 与 zstd，0.0.x 插件不再兼容；变更流已移除（见 [CURSOR-HISTORY](../legacy/plans/CURSOR-HISTORY.md)；0.1.x 计划以 capability 重新引入，尚未实现） |
-| **M3** | 插件 MVP：枚举会话、事件批次哈希、推送/拉取、免重启 ingest、手动触发/状态、断网降级、安全边界（`tailOpen`/`safeThroughSeq`）与 apply journal | ✅ 已完成；0.1.4 已发布（单会话推送、底部会话状态条、上传范围开关、空闲文案） |
-| **M4** | 自动同步、设置页、故障演练（5xx/超时/分叉/代际 skew/口令错误）、客户端防误操作（composer block、列表拦截、同步标记） | ✅ 主要项已完成（A1–A5、B1–B5、C1–C4/C6、E1）；C5 GUI 回归、D5 故障文案演练、E3 文档收口顺延，不阻塞发布 |
-| **Vault V0–V2.1** | 密钥域/记录链 → 服务端 append/cursor + 最小设备台账 → `workspaceKey` + 一次性绑定 + 未映射阻断 → 根会话级同步选择 + label 映射 | ✅ V0–V2.1 已完成；见 [VAULT.md](../sync/VAULT.md) |
-| **Vault V3** | 设备级插件快照 + 跨设备版本矩阵 + 一键匹配 | ✅ 基本完成：`device/profile.plugins`、对端 Vault 读取、registry 最新列与图标、安装/升级逐项确认；降级/移除仍只给手工命令，不做会话 producer |
-| **Vault V4** | 本机工具链 + L3 笔记/保留策略 | 🟡 工具链完成；L3 笔记首版已实现（右侧栏 tab、scope=session/workspace/global × storage=device/vault、注入、工具）；保留策略暂缓 |
-| **附件同步** | 会话附件（图片/文件）的跨设备同步 | ✅ 已完成（服务端 0.1.5 + 插件 0.1.5）：端到端加密、批次索引、拉取前补齐、「检查附件」修复；实测推送 → 跨设备拉取 → 删对象后修复通过。不做分片；内容损坏的修复待做（设计稿 §17） |
-| **附件索引补传** | 历史 `no-index` 附件的自愈与底栏附件面板 | 🟡 首版已实现，待 GUI 回归：底栏本地 seq/tail 改官方事件源、移除 2 秒轮询；附件面板按需查询；下一次真实事件帧顺带历史索引（插件侧，无服务端改动）；见 [SESSION-BAR-ATTACHMENT-BACKFILL.md](SESSION-BAR-ATTACHMENT-BACKFILL.md) |
-| **M5** | 公共多租户公益服 | ❌ 不在当前范围；独立 package/仓库，只共享插件对接协议 |
+| **M0** | 外部写入会话 + `attachSession` 的免重启可见性实验，含全链路刷新验证 | 同步引擎写入后仍走 `sessionPersistence`、`attachSession`、投影预热与客户端刷新；实验和独立控制台留在 `tests/m0/`，可用 `pnpm dev:console` 启动 M0 控制台；结论见 [tests/m0/README.md](../../tests/m0/README.md) |
+| **M1** | 骨架 + `shared`：帧/封帧/加密、协议类型、真实会话夹具、官方校验器 | shared 帧工具与校验器仍在；同步链后来改为“事件批次”，帧工具保留给本地导出/兼容 |
+| **M2** | 自部署服务端：设备 token、blob/manifest、租约、append、墓碑、会话快照、批量 blob、zstd、配额、管理台与首次初始化 | 现行服务端基础；设备 API 为 v2-only（`PROTOCOL_VERSION=3`）；旧 `/v2/changes` 已移除，重新引入见服务器 0.1.7 计划 |
+| **M3** | 插件同步 MVP：枚举、推送/拉取、免重启 ingest、手动触发/状态、断网降级、开放尾与 `safeThroughSeq`、apply journal | 现行同步核心；持久化边界探针留在 `tests/m3/`，结论见 [tests/m3/README.md](../../tests/m3/README.md) |
+| **M4** | 设置、可靠性与客户端防护：A–E 工作项（见 5.4） | 主要项已实现；历史清单与推理见 [M4-PLAN](../legacy/plans/M4-PLAN.md)；其中 A1–A5 是 Host/控制器可靠性，B1–B5 是配置/凭据/设置与首启，C1–C6 是客户端防护与气泡，D1–D5 是故障演练，E1–E3 是收口 |
+| **M5** | 公共多租户公益服 | 不在当前仓库范围；独立 package/部署只共享插件对接协议 |
 
-> **当前优先级**：V3 可发布部分、V4 工具链与 L3 笔记首版已完成；附件索引补传与底栏重构首版已实现，等待 GUI 回归。下一步按 [实施顺序](IMPLEMENTATION-ORDER.md) 推进 [0.1.x 计划](0.1.x/README.md) 的兼容协议瘦身；盒子、keybox、独立附件索引和 workspace 语义切换按 [0.2.0 计划](0.2.0/README.md) 推进，`/v3` 与旧客户端切除留到 0.2.0 实施前决定。
->
-> **0.1.8 已发布**：跨设备插件版本同步（设备快照、版本矩阵、registry 最新/图标）、本机环境工具
-> （`get_env` → `this_env` → `dscs_env`）、`authored` 工具链、设备切换提示、租约错误文案规范化、
-> 拉取预热覆盖全部拉取任务、L3 agent 笔记（右侧栏、四组合 scope、注入与工具）、peers 设备列表、
-> 会话详情卡片/状态重接线、DSH 0.3.0 支持。
+### 5.2 V0–V4 / V2.1：Vault 与设备协作阶段
 
-## 当前阶段的验收
+| 编号 | 原始含义 | 当前对应 |
+|---|---|---|
+| **V0** | Vault 密钥域、记录信封、AES-GCM/AAD、记录链与篡改/重放测试 | `shared/vault.ts` 的 vaultKey/workspaceKey 派生、确定性封帧、recordHash 与链校验 |
+| **V1** | Vault 服务端 append/cursor/stream、最小设备台账、`workspace/profile` | 现行 `/v2/vault/*` 路径与设备/工作区 profile |
+| **V2** | 会话 manifest 增加 `workspaceKey`、本机一次性绑定、未映射阻断与映射 UI | 现行工作区映射、`workspaceKey` 与会话落点 |
+| **V2.1** | 根会话级同步白名单（默认不选、新会话不自动加入、子代理继承）、`workspace/profile` label 读取、映射候选与二次确认、未映射持久化 | 现行会话选择、工作区绑定与映射界面 |
+| **V3** | 设备级 `plugins` 快照、插件版本检测、跨设备版本矩阵、registry 最新版本/图标、安装/升级逐项确认 | 现行插件版本匹配；降级/移除仍给手工命令，不做会话 producer |
+| **V4** | 本机工具链采集 + agent 笔记 + 压缩/保留策略 | 工具链（含当前 added/removed 覆盖模型）与 agent 笔记首版已发布；笔记压缩/保留策略暂缓 |
 
-- **M3**：本机 → 本地假服务 → 第二临时 home 拉取，同一来源链的**事件前缀**一致；断网只降级不报错；开放尾只备份，远端只 apply 到 `safeThroughSeq`；强杀后靠 apply journal 在启动时补完。跨设备“历史是否同源”的 raw 前缀校验已实现（push/pull 的 `verifySharedPrefix`）；对账 UX 仍见 [RECONCILE.md](../sync/RECONCILE.md)。
-- **M4**：每个故障有确定性行为与 UI 文案；分叉双侧内容都保留；同步中的会话不能被误 resume 或误分叉。
-- **V3**：两台设备插件快照不同时矩阵可见；安装/升级经用户确认、逐项汇报；降级/删除只给手工命令。
-- **V4**：工具链 `get_env` 不覆盖 `authored`；本机工具链与环境路径不上行 Vault（工作区 profile 的来源 `path` 提示除外）；L3 笔记首版已实现，保留策略不在本轮验收。
+原始阶段表与验收见 [VAULT.md](../sync/VAULT.md) 第 11 节。
 
-## 文档地图
+### 5.3 L1–L3：数据分层旧简称
+
+| 旧简称 | 含义 | 现在的写法 |
+|---|---|---|
+| **L1** | 会话数据：会话事件、附件，以及设计中曾列出的工作区配置文件同步 | 现称“会话数据”；配置/项目文件同步仍未实现 |
+| **L2** | 设备台账：`device/profile`、工作区 `workspace/profile`（不含本机工具链/路径） | 现称“设备台账” |
+| **L3** | agent 笔记（append-only） | 现称“agent 笔记”；部分源码注释与笔记工具仍保留 `L3` 字样 |
+
+### 5.4 M4 文档中的 A–E 分组
+
+这些字母是 [M4-PLAN](../legacy/plans/M4-PLAN.md) 的工作项分组，不是版本号：
+
+- **A**：Host/控制器可靠性（持久状态/apply journal、错误分类与退避、手动触发与状态、客户端状态通道、子代理闭包）；
+- **B**：配置与凭据、插件设置页、Host↔Client 控制通道、首启引导；
+- **C**：客户端防误操作（状态投影/拦截/行标记）、GUI 回归、同步进度气泡；
+- **D**：5xx/超时/租约/分叉/格式代际/口令/配额等故障演练与文案；
+- **E**：收口（`frames → batches` 更名、根会话选择、文档与测试更新）。
+
+历史进度：A/B 主要项、C1–C4/C6 已完成；C5 GUI 回归、D5 逐类故障演练与 E3 文档收口在归档时仍属待验证/收口项。M4 的 A–E 与下面的会话恢复批次 A/B、以及 `0.1.x` 请求优化里的 P0–P5 都不是同一套编号。
+
+### 5.5 会话恢复批次 A/B
+
+- **批次 A**：0.1.x 会话救援批次 A1–A8，修复真实用户撞到的分叉/附件问题，已随插件 0.1.8 发布；见 [SESSION-RECOVERY-BATCH-A.md](../plans/SESSION-RECOVERY-BATCH-A.md)。
+- **批次 B**：与 A 同晚写下的原“0.2.0 会话状态重构”计划，使用 `SessionRelation` + `SessionExecution` 两维模型，没有单独实施；现已提前为随插件 0.1.9 的现行三层重构（`plan.*` / `exec.*` / `resolution.*`）。原文归档在 [legacy/plans/0.2.0-STATE-REFACTOR.md](../legacy/plans/0.2.0-STATE-REFACTOR.md)，现行设计见 [0.2.0-STATE-REFACTOR.md](0.2.0-STATE-REFACTOR.md)。
+
+## 6. 文档地图
 
 - [DESIGN.md](../architecture/DESIGN.md)：范围、数据分层、传输单位、并发、加密、兼容边界。
-- [VAULT.md](../sync/VAULT.md)：L2/L3 加密附加数据层、多工作区映射、设备台账与插件版本匹配（V0–V3 已实现；V4 工具链与笔记首版已做，保留暂缓）。
-- [SESSION-BAR-ATTACHMENT-BACKFILL.md](SESSION-BAR-ATTACHMENT-BACKFILL.md)：会话底栏事件驱动重构、附件面板、历史附件索引补传。
-- [SESSION-RECOVERY-BATCH-A.md](SESSION-RECOVERY-BATCH-A.md)：0.1.x 会话救援批次：恢复接受远端、仅本地继续、统一详情卡片、本地附件预检。
+- [VAULT.md](../sync/VAULT.md)：设备台账、工作区映射、插件版本匹配与 agent 笔记。
+- [PROTOCOL.md](../architecture/PROTOCOL.md)：`/v2` 端点、批量传输、压缩、错误码与兼容边界。
+- [SEALED-FRAME.md](../architecture/SEALED-FRAME.md)：封帧字节布局、密钥层次、AAD 与版本规则。
+- [SYNC-SAFETY.md](../sync/SYNC-SAFETY.md)：开放尾、安全边界、拉取原子性、写句柄占用与客户端防护。
+- [RECONCILE.md](../sync/RECONCILE.md)：会话身份、raw 前缀校验、默认不选的根会话白名单与冲突/忽略流程。
+- [CWD.md](../architecture/CWD.md)：header canonical、事件 raw、接收端 cwd 修正。
 - [0.1.x 计划](0.1.x/README.md)：请求瘦身、会话变更发现、批量 manifest 与增量前缀校验（兼容 v2）。
+- [READ-API-ADOPTION.md](0.1.x/READ-API-ADOPTION.md)：读接口接入、receipt v2 与热态验证记录。
+- [INCREMENTAL-VERIFY.md](0.1.x/INCREMENTAL-VERIFY.md)：receipt v2 与增量前缀校验设计。
+- [SERVER-FLAGS.md](0.1.x/SERVER-FLAGS.md)：一次性服务端动作标记与 0.2.0 迁移复用。
+- [会话状态分层与重构](0.2.0-STATE-REFACTOR.md)：随插件 0.1.9 发布的 plan/exec/resolution 分层、hold 与前端阶段聚合。
 - [0.2.0 计划](0.2.0/README.md)：账号盒子、keybox/迁移、独立附件索引与 workspace/Vault 语义切换。
 - [实施顺序](IMPLEMENTATION-ORDER.md)：0.1.x → 0.2.0 的阶段、依赖和门禁。
-- [0.1.x 请求基线](0.1.x/BASELINE-2026-12-19.md)：单设备全量同步的 WAF 访问日志基线（脱敏）。
-- [0.2.0-STATE-REFACTOR.md](0.2.0-STATE-REFACTOR.md)：0.2.0 会话 relation/execution 状态重构。
 - [ATTACHMENT-SYNC-DESIGN.md](ATTACHMENT-SYNC-DESIGN.md)：附件同步、索引与修复设计。
-- [CWD.md](../architecture/CWD.md)：header canonical、事件 raw、接收端 cwd 修正。
-- [DECISIONS.md](DECISIONS.md)：cwd/Canonical 反复讨论后的最终决策记录。
-- [PROMPT-GUIDANCE.md](../legacy/guides/PROMPT-GUIDANCE.md)：旧 agent 提示词规划（未实现，已归档）。
-- [RECONCILE.md](../sync/RECONCILE.md)：会话身份、raw 前缀校验、默认不选的根会话白名单与冲突/忽略流程。
-- [GLOSSARY.md](../guides/GLOSSARY.md)：术语表（Canonical、生命周期、workspaceKey、对账等）。
-- [USAGE-AGREEMENT.md](../guides/USAGE-AGREEMENT.md)：使用协议（修改边界、加密边界、风险告知）。
-- [PROTOCOL.md](../architecture/PROTOCOL.md)：`/v2` 端点、批量传输、压缩、错误码与兼容边界。
-- [SYNC-SAFETY.md](../sync/SYNC-SAFETY.md)：开放尾/安全边界、拉取原子性、手动中断 vs 强杀、客户端防护。
-- [SEALED-FRAME.md](../architecture/SEALED-FRAME.md)：封帧字节布局、密钥层次、AAD 与版本规则。
-- [tests/m0/README.md](../../tests/m0/README.md)：M0 全链路实验与结论。
-- [tests/m3/README.md](../../tests/m3/README.md)：M3 持久化边界探针与批次模型。
+- [SESSION-BAR-ATTACHMENT-BACKFILL.md](SESSION-BAR-ATTACHMENT-BACKFILL.md)：会话底栏、附件面板与历史附件索引补传。
+- [SESSION-RECOVERY-BATCH-A.md](SESSION-RECOVERY-BATCH-A.md)：恢复接受远端、仅本地继续、统一详情卡片与本地附件预检。
+- [会话恢复批次 B（历史原文）](../legacy/plans/0.2.0-STATE-REFACTOR.md)：2026-12-13 的 `SessionRelation` + `SessionExecution` 两维模型；已被“会话状态分层与重构”取代。
+- [GLOSSARY.md](../guides/GLOSSARY.md)：术语表。
+- [OPERATIONS.md](../guides/OPERATIONS.md)：使用、排障与已知限制。
+- [USAGE-AGREEMENT.md](../guides/USAGE-AGREEMENT.md)：使用协议与风险告知。
+- [DECISIONS.md](DECISIONS.md)：关键决策记录。
+- [0.1.x 请求基线](0.1.x/BASELINE-2026-12-19.md)：单设备全量同步的 WAF 访问日志基线（脱敏）。
+- [legacy 文档](../legacy/README.md)：已归档的历史设计、旧编号和旧结论。

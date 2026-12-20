@@ -1,7 +1,7 @@
 # 0.2.0 计划：盒子、keybox 与索引切换
 
 > 状态：设计稿，2026-12-19。尚未实现。
-> 0.1.x 计划先交付兼容增量：请求瘦身、会话变更发现、批量 manifest 和增量前缀校验。见 [0.1.x 计划](../0.1.x/README.md)。
+> plugin 0.1.9 先交付全部插件侧工作（请求瘦身、receipt v2，以及已提前的会话状态分层/hold/composer）；server 0.1.7 提供兼容增量 API；plugin 0.1.10 只消费必须依赖 server 0.1.7 API 的能力。见 [0.1.x 计划](../0.1.x/README.md)。
 > 0.2.0 集中处理会改变旧客户端、旧数据格式或旧字段语义的切换。
 > 实施顺序和阶段门禁见 [实施顺序](../IMPLEMENTATION-ORDER.md)。
 
@@ -28,7 +28,7 @@
 - [BOX-INDEX](BOX-INDEX.md)：账号盒子、工作区身份与名称、路径提示、会话映射、Vault 边界与数据库变化。
 - [KEYBOX-MIGRATION](KEYBOX-MIGRATION.md)：keybox、恢复码、主密钥选择、Vault 与一次性迁移脚本。
 - [ATTACHMENT-INDEX](ATTACHMENT-INDEX.md)：独立附件索引表、写入/读取语义、旧索引转换与缺失附件。
-- [会话状态重构](../0.2.0-STATE-REFACTOR.md)：独立的 relation/execution 状态重构，不混入本组协议切换。
+- [会话状态分层与重构](../0.2.0-STATE-REFACTOR.md)：已提前到 plugin 0.1.9 发布，不混入本组协议切换。
 
 ## 尚未拍板
 

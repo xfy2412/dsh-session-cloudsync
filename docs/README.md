@@ -35,7 +35,7 @@
 - [0.1.x 请求基线](plans/0.1.x/BASELINE-2026-12-19.md)：单设备全量同步的 WAF 日志实测记录（脱敏）。
 - [读接口接入记录](plans/0.1.x/READ-API-ADOPTION.md)：summary/batches 长期未接入的原因、首个修复与教训。
 - [服务端一次性 flags 表](plans/0.1.x/SERVER-FLAGS.md)：0.1.7 预留的服务端动作标记与 0.2.0 迁移复用。
-- [会话状态重构](plans/0.2.0-STATE-REFACTOR.md)：0.2.0 的 relation/execution 状态模型。
+- [会话状态重构](plans/0.2.0-STATE-REFACTOR.md)：随 plugin 0.1.9 的 plan/exec/resolution 分层、hold 与前端阶段聚合。
 - [ROADMAP](plans/ROADMAP.md)：当前阶段与后续优先级。
 - [DECISIONS](plans/DECISIONS.md)：已拍板的取舍记录。
 
@@ -47,3 +47,4 @@
 ## 历史归档
 
 - [legacy](legacy/README.md)：被现行设计或实现取代的计划、界面状态稿和性能计划；内容仅保留推理过程。
+- [会话恢复批次 B（历史原文）](legacy/plans/0.2.0-STATE-REFACTOR.md)：2026-12-13 的旧版状态重构计划，已被现行“会话状态分层与重构”取代。

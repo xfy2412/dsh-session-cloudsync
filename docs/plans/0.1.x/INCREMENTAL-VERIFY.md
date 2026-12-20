@@ -1,6 +1,6 @@
 # 0.1.x 增量前缀校验
 
-> 状态：设计稿，2026-12-19。插件侧 receipt v2 与尾部批次读取已实现；`/chain`、`/chain-digests` 尚未实现，全量校验暂时回退完整 manifest。
+> 状态：设计稿，2026-12-20。插件侧 receipt v2 与尾部批次读取已实现（随 plugin 0.1.9 发布；0.1.9 同时包含会话状态分层/hold 修复）；`/chain`、`/chain-digests` 尚未实现，全量校验暂时回退完整 manifest。
 > 范围：只新增服务端读取能力和客户端 receipt v2，不升协议、不改现有 manifest 默认形状；旧插件继续走完整 manifest/全前缀校验。
 > 关联：[REQUEST-BUDGET](REQUEST-BUDGET.md)、[PROTOCOL](../../architecture/PROTOCOL.md)。
 
@@ -104,4 +104,4 @@ GET /v2/sessions/:id/chain-digests?block=64&fromBlock=0
 - 带附件的会话在 receipt v2 带有 `remoteAttachmentCount`、且本地去重附件数不超过它时，
   跳过历史附件索引覆盖扫描；字段缺失、数量超过缓存值或检查失败时，回退完整 manifest
   的原始覆盖检查，确认当前本地附件全部已覆盖后写入实际覆盖数量；
-- `/chain` / `/chain-digests` 尚未实现，仍属于 plugin 0.1.9 → server 0.1.7 → plugin 0.1.10 的后续工作。
+- `/chain` / `/chain-digests` 尚未实现：server 0.1.7 提供链接口，随后由只消费 server 0.1.7 API 的 plugin 0.1.10 接入；不阻塞 plugin 0.1.9。

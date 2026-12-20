@@ -5,6 +5,10 @@
 >
 > 约束：插件 Host 与 Client 由同一个包发布，版本必然一致；插件更新需要重启
 > DSH，旧内存状态不会保留。因此本批次**不保留旧客户端/旧状态兼容层**。
+>
+> 同晚还写了批次 B（当时文件就是 `0.2.0-STATE-REFACTOR.md`，`SessionRelation` +
+> `SessionExecution` 两维模型）；该版已被现行计划取代，原文归档在
+> [legacy/plans/0.2.0-STATE-REFACTOR.md](../legacy/plans/0.2.0-STATE-REFACTOR.md)。
 
 ## A1. 恢复 diverged 的“接受远端”
 

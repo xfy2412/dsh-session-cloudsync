@@ -239,7 +239,7 @@ plan 只做纯计算（本地快照 + 远端摘要 + receipt + 绑定）；分�
 | `local-ahead`（`action: push`） | 前缀一致，本机更多 | 自动推送（需租约） |
 | `blocked`（`action: none`） | 墓碑、生命周期或格式代际不一致 | 不写，进阻塞列表 |
 | 执行期 `diverged` | 头/前缀/workspaceKey 不一致 | **停止该项并记 blocked** |
-| 执行期 `local-active` / `write-owned` | 会话 live 或写句柄被占 | 延后，下一轮再试 |
+| 执行期 `write-owned` | 官方或其他 writer 持有写句柄 | 延后并显式报错；DSH 0.3.0 Web 关闭/切换会话不释放，需重启后由下次启动重新抢占 |
 | 执行期 `unmapped` | 远端工作区没有本地绑定 | 提示映射 |
 | 执行期 `tombstone` | 远端已删 | 不拉取，提示 |
 | `cwdNonPortable`（报告标记） | 当前/最后 cwd 在工作区外 | 本地警告；用户确认后接收端追加修正 |
@@ -357,7 +357,8 @@ interface PullJournal {
 | 远端-only 自动拉取范围 | 已收紧 | 只拉已绑定工作区的远端根，以及已选本地根的后代；不再“拉取所有远端会话” |
 
 **raw 前缀校验、`workspaceKey` 与接收端修正均已落地；剩余风险是 `diverged` /
-`write-owned` 仍需人工介入或等会话关闭。**
+`write-owned` 仍需人工介入：官方打开后的写句柄不会因关闭会话而释放，需重启 DSH
+后由启动同步重新抢占。**
 
 ## 11. 测试清单
 

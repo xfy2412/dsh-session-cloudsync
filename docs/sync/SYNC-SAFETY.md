@@ -210,7 +210,7 @@ closers/end-seed。所以 composer block 与列表拦截是防误 resume/分叉�
 - **apply 中**：`pending.sessionId` 命中时 composer 与列表行都拦；
 - **开放尾**：冷会话 `tailOpen: true` 时拦列表打开与 composer；live 会话允许打开，只拦输入；
 - **safe 落后**：冷会话 `remote-ahead` 按 safe 落后处理，拦列表打开与输入；live 会话允许打开，只拦输入。`lag` 必须来自当前聚合状态，不能只用上一轮 push 的 `remote-ahead`；同轮 pull 已补齐时应清掉；
-- **远端领先 + 会话已打开**：本机会话一旦打开，写句柄归 DSH 会话对象所有，拉取只会得到 `write-owned`/`local-active`；底栏因此只提供推送，远端领先时显示蓝点，需关闭该会话后重启再同步（见 [OPERATIONS](../guides/OPERATIONS.md)）；
+- **远端领先 + 会话已打开**：本机会话一旦被 DSH 官方打开，写句柄归 DSH 的 live agent 所有；DSH 0.3.0 的 Web 路径关闭/切换会话不会 dispose agent，写句柄要到应用退出或宿主显式 teardown 才释放，因此不能提示“等待关闭/关闭后同步”。防御方式是启动/计划期尽早 `open('write')` 抢占；若 hold 失败得到 `write-owned`，必须显式报错，保持远端领先状态与 composer 禁用；需要重启 DSH/宿主释放后再由下次启动尝试（见 [0.2.0 状态重构](../plans/0.2.0-STATE-REFACTOR.md) 与 [OPERATIONS](../guides/OPERATIONS.md)）；
 - **diverged/未同步**：由 [RECONCILE.md](RECONCILE.md) 的状态机提供给前端；冷会话拦打开，live 允许打开；两者都拦输入并展示风险确认；
 - **冷打开会写日志**：DSH 的 `history.follow` 对冷会话会 `promote` → `resume`，可能补 synthetic closers 和 `session/end-seed`；所以“拦打开”不是 UI 偏好，而是同步安全边界。已有 marker 的尾部不会重复补 marker，但仍会变 live、堵住 pull；
 - 不写临时同步事件，避免污染会话日志；逐会话 projection 仍可作为后续优化，但当前等价状态已由 `/status` 提供。

@@ -2,6 +2,7 @@
 
 > 状态：设计稿，2026-12-20。读接口接入、receipt v2 与尾部批次读取已实现（见 READ-API-ADOPTION 与 INCREMENTAL-VERIFY），其余尚未实现。
 > 边界：保持设备 API `/v2`、`PROTOCOL_VERSION = 3`，旧客户端继续可用；只新增接口、能力和数据库表，不改现有接口的默认响应形状，不迁移主密钥或内容格式。
+> 发布边界：plugin 0.1.9 包含全部插件侧工作（P1 读接口/receipt v2 与会话状态分层/hold/composer 修复），在 server 0.1.6 上验收；server 0.1.7 提供 P2–P4 API；plugin 0.1.10 只消费必须依赖 server 0.1.7 API 的能力；0.2.0 只做盒子/keybox/独立附件索引等破坏性机制切换。
 
 ## 范围
 
