@@ -31,6 +31,8 @@ export interface RemoteSessionSummary {
   readonly createdAt: number
   readonly lastSeq: number
   readonly headChainHash: string
+  /** 整份 manifest 的内容摘要；新服务端会随会话快照返回，用于条件分页读取。 */
+  readonly manifestDigest?: string
   readonly workspaceKey?: string | null
   readonly safeThroughSeq?: number
   readonly tailOpen?: boolean
@@ -43,6 +45,16 @@ export interface RemoteSessionSummary {
 /** 本地同步 receipt：证明这个会话上次已经对齐到哪里。 */
 export interface SyncReceipt {
   readonly sessionId: string
+  /** 2 表示带已验证批次位置的 receipt；旧记录没有该字段。 */
+  readonly receiptVersion?: 2
+  /** 本机曾完整校验到的本地末事件序号。 */
+  readonly verifiedThroughSeq?: number
+  /** verifiedThroughSeq 所在帧的下标，供 `/batches?from=` 续读。 */
+  readonly verifiedThroughBatchIndex?: number
+  /** 写 receipt 时的远端帧数（含 header 帧）。 */
+  readonly remoteBatchCount?: number
+  /** 上一次完整附件检查确认的服务器去重附件数量；仅作为简化缓存。 */
+  readonly remoteAttachmentCount?: number
   /** 上次 receipt 记录时的本地 opaque revision；旧 receipt 可能没有。 */
   readonly localRevision?: string
   /**

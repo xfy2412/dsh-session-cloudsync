@@ -188,6 +188,11 @@ function receiptsFrom(value: unknown): Readonly<Record<string, SyncReceipt>> | u
     const remoteHeadChainHash = entry['remoteHeadChainHash']
     const formatVersion = entry['formatVersion']
     const checkedAt = entry['checkedAt']
+    const receiptVersion = entry['receiptVersion']
+    const verifiedThroughSeq = entry['verifiedThroughSeq']
+    const verifiedThroughBatchIndex = entry['verifiedThroughBatchIndex']
+    const remoteBatchCount = entry['remoteBatchCount']
+    const remoteAttachmentCount = entry['remoteAttachmentCount']
     const localRevision = typeof entry['localRevision'] === 'string' && entry['localRevision'] !== ''
       ? entry['localRevision'] : undefined
     const localSizeBytes = entry['localSizeBytes']
@@ -198,8 +203,21 @@ function receiptsFrom(value: unknown): Readonly<Record<string, SyncReceipt>> | u
       || (remoteHeadChainHash !== '' && !/^[0-9a-f]{64}$/u.test(remoteHeadChainHash))
       || !Number.isSafeInteger(formatVersion) || (formatVersion as number) < 1
       || !Number.isSafeInteger(checkedAt)) continue
+    const v2 = receiptVersion === 2
+      && Number.isSafeInteger(verifiedThroughSeq) && (verifiedThroughSeq as number) >= -1
+      && Number.isSafeInteger(verifiedThroughBatchIndex) && (verifiedThroughBatchIndex as number) >= 0
+      && Number.isSafeInteger(remoteBatchCount) && (remoteBatchCount as number) >= 1
+    const attachmentCount = v2 && Number.isSafeInteger(remoteAttachmentCount) && (remoteAttachmentCount as number) >= 0
+      ? remoteAttachmentCount as number : undefined
     receipts[sessionId] = {
       sessionId,
+      ...v2 ? {
+        receiptVersion: 2 as const,
+        verifiedThroughSeq: verifiedThroughSeq as number,
+        verifiedThroughBatchIndex: verifiedThroughBatchIndex as number,
+        remoteBatchCount: remoteBatchCount as number,
+        ...attachmentCount === undefined ? {} : { remoteAttachmentCount: attachmentCount },
+      } : {},
       ...localRevision === undefined ? {} : { localRevision },
       ...Number.isSafeInteger(localSizeBytes) && (localSizeBytes as number) >= 0
         ? { localSizeBytes: localSizeBytes as number } : {},

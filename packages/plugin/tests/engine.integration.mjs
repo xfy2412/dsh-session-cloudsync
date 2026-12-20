@@ -204,6 +204,76 @@ test('读接口：多个会话的 header blob 走批量下载，不读 manifest'
   }
 })
 
+test('receipt v2：远端未变、仅本地新增事件时跳过 manifest 校验', async () => {
+  const temp = createTempHome('plugin-receipt-v2')
+  try {
+    const db = openDatabase(temp.dataDir)
+    const device = createDevice(db, 'receipt-v2-test')
+    const { base, close } = await listenServer(db, temp.dataDir)
+    try {
+      await holdLease(base, device)
+      const workspaceKey = 'receipt-v2-workspace-0001'
+      const sessionId = 'session-receipt-v2'
+      const header = {
+        id: sessionId,
+        version: 4,
+        createdAt: 1201,
+        isSeeded: false,
+        delegationDepth: 0,
+        cwd: localCwd,
+      }
+      const config = {
+        serverUrl: base,
+        token: device.token,
+        passphrase: 'receipt v2 pass',
+        batchEvents: 2,
+      }
+      const first = await syncOnce({
+        persistence: fakeStore(header, events(0, 1)),
+        sessions,
+        config,
+        isTailOpen: () => false,
+        workspaceKeyOf: () => workspaceKey,
+      })
+      assert.equal(first.sessions[0].status, 'pushed')
+      const checkpoint = first.sessions[0].receiptCheckpoint
+      assert.ok(checkpoint)
+      const receipt = {
+        sessionId,
+        receiptVersion: 2,
+        ...checkpoint,
+        localEventCount: 2,
+        localLastSeq: 1,
+        remoteLastSeq: 1,
+        remoteHeadChainHash: first.sessions[0].headChainHash,
+        formatVersion: 4,
+        checkedAt: Date.now(),
+      }
+      const requests = []
+      const second = await syncOnce({
+        persistence: fakeStore(header, events(0, 2)),
+        sessions,
+        config,
+        isTailOpen: () => false,
+        workspaceKeyOf: () => workspaceKey,
+        receipt,
+        fetch: (input, init) => {
+          requests.push(String(input))
+          return fetch(input, init)
+        },
+      })
+      assert.equal(second.sessions[0].status, 'pushed')
+      assert.ok(requests.some((url) => url.endsWith(`/v2/sessions/${sessionId}/summary`)))
+      assert.ok(requests.every((url) => !url.includes('/manifest')), '稳定远端不读取完整 manifest')
+    } finally {
+      await close()
+      db.close()
+    }
+  } finally {
+    temp.dispose()
+  }
+})
+
 test('V2 推送写入 workspaceKey，拉取按映射落点，未映射不 apply', async () => {
   const temp = createTempHome('plugin-v2')
   try {

@@ -66,11 +66,17 @@ CREATE TABLE IF NOT EXISTS keyboxes (
 3. 询问复用旧主密钥还是生成新主密钥；
 4. 解密/按需重加密会话头、帧、附件、附件索引、Vault 和盒子密文，并更新 blob 哈希及所有引用、清单摘要和大小统计；
 5. 解密会话内容，扫描事件，提取最新 `session/title` 作为盒子标题；没有标题则省略，由客户端回退“未命名会话”；
-6. 用旧 manifest 的 `workspaceKey`、`parentSession`、`origin`、`delegationDepth` 建立工作区/会话/子代理树；旧工作区 `workspaceKey` 值用作盒子节点 ID；工作区名称/来源提示来自旧 Vault 的有效记录；
+6. 用旧 manifest 的 `workspaceKey`、`parentSession`、`origin`、`delegationDepth` 建立工作区/会话/子代理树；旧 manifest 缺失的树字段从解密后的旧 header 补齐（迁移脚本已有口令），不依赖 0.1.7 回填；旧工作区 `workspaceKey` 值用作盒子节点 ID；工作区名称/来源提示来自旧 Vault 的有效记录；
 7. 保留旧服务端会话 ID 和生命周期；新会话以后由服务端生成不透明 ID；旧设备 token 保留；
 8. 将旧附件索引统一转换为新的独立索引格式并写入索引表；扫描解密后的事件引用，对照旧索引和 blob，把缺失附件、`tooLarge` 等状态写入加密索引或附件状态，供附件清单显示缺少数量，之后由持有原件的设备补传；
 9. 创建 keybox 和账号盒子；需要时显示恢复码；
 10. 验证迁移结果后启动新服务端。0.2.0 是否停止支持旧 `/v2` 客户端、是否保留兼容路径、是否启用 `/v3`，在实现前与旧客户端策略一起拍板。
+
+迁移脚本可以复用服务器 0.1.7 起的 `flags` 表记录已完成的迁移阶段（例如
+`box_index_v1`、`attachment_index_v1`）；只有验证通过并提交后才写标记，试运行、
+失败或回滚不得写完成标记。详见 [服务端一次性 flags 表](../0.1.x/SERVER-FLAGS.md)。
+旧子代理树字段若在旧 manifest 缺失，迁移脚本负责从解密后的旧 header 补齐；不需要
+为 0.1.7 新增客户端写接口。
 
 插件本地状态迁移（receipts、选择、工作区绑定等）不放进服务器脚本，留到插件更新时讨论。旧本机绑定因为盒子节点 ID 复用旧 `workspaceKey` 值，工作区身份无需重算。
 

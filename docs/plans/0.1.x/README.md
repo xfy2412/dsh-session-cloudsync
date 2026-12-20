@@ -1,6 +1,6 @@
 # 0.1.x 计划：兼容增量
 
-> 状态：设计稿，2026-12-19。读接口接入的首个增量已实现（见 READ-API-ADOPTION），其余尚未实现。
+> 状态：设计稿，2026-12-20。读接口接入、receipt v2 与尾部批次读取已实现（见 READ-API-ADOPTION 与 INCREMENTAL-VERIFY），其余尚未实现。
 > 边界：保持设备 API `/v2`、`PROTOCOL_VERSION = 3`，旧客户端继续可用；只新增接口、能力和数据库表，不改现有接口的默认响应形状，不迁移主密钥或内容格式。
 
 ## 范围
@@ -27,6 +27,7 @@
 - [INCREMENTAL-VERIFY](INCREMENTAL-VERIFY.md)：receipt v2、增量共享前缀校验与 chain 接口。
 - [BASELINE-2026-12-19](BASELINE-2026-12-19.md)：单设备全量同步的 WAF 访问日志基线。
 - [READ-API-ADOPTION](READ-API-ADOPTION.md)：summary/batches 已存在但长期未接入的记录、首个修复与教训。
+- [SERVER-FLAGS](SERVER-FLAGS.md)：服务端一次性 flags 表与 0.2.0 迁移复用；不做旧子代理自动回填。
 - [实施顺序](../IMPLEMENTATION-ORDER.md)：0.1.x 与 0.2.0 的阶段、依赖和门禁。
 
 ## 兼容约定

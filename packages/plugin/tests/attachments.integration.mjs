@@ -180,6 +180,90 @@ test('推送会上传附件与索引，拉取在 apply 前补齐并保持字节�
   }
 })
 
+test('receipt v2：附件数量命中后跳过历史索引扫描和 manifest', async () => {
+  const temp = createTempHome('plugin-attachment-count-cache')
+  try {
+    const db = openDatabase(temp.dataDir)
+    const device = createDevice(db, 'attachment-count-cache')
+    const { base, close } = await listenServer(db, temp.dataDir)
+    try {
+      await holdLease(base, device)
+      const sessionId = 'session-attachment-count-cache'
+      const imageBytes = Buffer.from('count-cache-image')
+      const fileBytes = Buffer.from('count-cache-file')
+      const { header, events, imageId, fileId } = sessionWithAttachments(sessionId, imageBytes, fileBytes)
+      const sourceStore = new Map([[imageId, imageBytes], [fileId, fileBytes]])
+      const config = configOf(base, device.token)
+      const baseDeps = {
+        sessions,
+        config,
+        isTailOpen: () => false,
+        attachments: fakeBridge(sourceStore),
+      }
+      const pushed = await syncOnce({ ...baseDeps, persistence: fakeStore(header, events) })
+      assert.equal(pushed.sessions[0].status, 'pushed')
+      const sessionReport = pushed.sessions[0]
+      assert.ok(sessionReport.receiptCheckpoint)
+
+      const receipt = {
+        sessionId,
+        receiptVersion: 2,
+        ...sessionReport.receiptCheckpoint,
+        localEventCount: events.length,
+        localLastSeq: sessionReport.lastSeq,
+        remoteLastSeq: sessionReport.lastSeq,
+        remoteHeadChainHash: sessionReport.headChainHash,
+        formatVersion: 4,
+        checkedAt: Date.now(),
+      }
+      const nextEvents = [...events, {
+        type: 'user/message', seq: 2, time: 1003, data: { content: [{ type: 'text', text: 'next' }] },
+      }]
+      const checked = await syncOnce({
+        ...baseDeps,
+        persistence: fakeStore(header, nextEvents),
+        receipt,
+      })
+      assert.equal(checked.sessions[0].status, 'pushed')
+      assert.equal(checked.sessions[0].remoteAttachmentCount, 2)
+      assert.ok(checked.sessions[0].receiptCheckpoint)
+
+      const receiptWithCount = {
+        ...receipt,
+        ...checked.sessions[0].receiptCheckpoint,
+        localEventCount: nextEvents.length,
+        localLastSeq: checked.sessions[0].lastSeq,
+        remoteLastSeq: checked.sessions[0].lastSeq,
+        remoteHeadChainHash: checked.sessions[0].headChainHash,
+        remoteAttachmentCount: checked.sessions[0].remoteAttachmentCount,
+        checkedAt: Date.now(),
+      }
+      const requests = []
+      const thirdEvents = [...nextEvents, {
+        type: 'user/message', seq: 3, time: 1004, data: { content: [{ type: 'text', text: 'again' }] },
+      }]
+      const cached = await syncOnce({
+        ...baseDeps,
+        persistence: fakeStore(header, thirdEvents),
+        receipt: receiptWithCount,
+        fetch: (input, init) => {
+          requests.push(String(input))
+          return fetch(input, init)
+        },
+      })
+      assert.equal(cached.sessions[0].status, 'pushed')
+      assert.equal(cached.sessions[0].remoteAttachmentCount, 2)
+      assert.ok(requests.every((url) => !url.includes('/manifest')), '命中附件计数时不读完整 manifest')
+      assert.ok(requests.every((url) => !(/\/v2\/blobs\/[0-9a-f]{64}$/u.test(url))), '命中附件计数时不逐条下载索引')
+    } finally {
+      await close()
+      db.close()
+    }
+  } finally {
+    temp.dispose()
+  }
+})
+
 test('服务端没声明 attachment-index 时整条附件链路跳过', async () => {
   const temp = createTempHome('plugin-attachments-gate')
   try {

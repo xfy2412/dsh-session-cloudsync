@@ -1,6 +1,6 @@
 # 0.1.x 增量前缀校验
 
-> 状态：设计稿，2026-12-19。尚未实现。
+> 状态：设计稿，2026-12-19。插件侧 receipt v2 与尾部批次读取已实现；`/chain`、`/chain-digests` 尚未实现，全量校验暂时回退完整 manifest。
 > 范围：只新增服务端读取能力和客户端 receipt v2，不升协议、不改现有 manifest 默认形状；旧插件继续走完整 manifest/全前缀校验。
 > 关联：[REQUEST-BUDGET](REQUEST-BUDGET.md)、[PROTOCOL](../../architecture/PROTOCOL.md)。
 
@@ -22,20 +22,26 @@
 {
   "receiptVersion": 2,
   "verifiedThroughSeq": 69586,
+  "verifiedThroughBatchIndex": 312,
   "remoteBatchCount": 1510,
-  "verifiedAt": 1794728311532
+  "remoteAttachmentCount": 58,
+  "checkedAt": 1794728311532
 }
 ```
 
 - `verifiedThroughSeq`：本机曾完整校验到的本地末序号；
+- `verifiedThroughBatchIndex`：该序号所在帧的下标，供 `/batches?from=` 直接续读；
 - `remoteBatchCount`：当时远端帧数，用于和 summary 的批次数量直接比对；
+- `remoteAttachmentCount`：可选，上一次完整附件检查确认的服务器去重附件数量；
+  只保存数量，不保存附件 ID；
+- `checkedAt`：沿用现有 receipt 写入时间，不再新增同义的 `verifiedAt`；
 - receipt 的版本、锚点和本地写入状态必须一起持久化；只校验通过后才能更新。
 
 ## 3. 稳态路径
 
 1. 从 changes/summary 拿到会话的新 `lastSeq`、`headChainHash`、`batchCount`；
 2. `headChainHash` 与 receipt 相同，说明远端没变：不校验、不拉 manifest；
-3. 变化时只取 `from = verifiedThroughSeq` 所在帧到头的批次引用（`/batches?from=…`），校验重叠帧和新增帧；
+3. 变化时只取 `from = verifiedThroughBatchIndex` 所在帧到头的批次引用（`/batches?from=…`），校验重叠帧和新增帧；
 4. 校验通过后更新 receipt；失败则阻塞并按既有对账/冲突路径处理。
 
 只有客户端确实需要做完整校验/导入时才读取完整 manifest；常规同步路径不读。
@@ -84,3 +90,18 @@ GET /v2/sessions/:id/chain-digests?block=64&fromBlock=0
 3. 全量校验触发条件和 receipt 作废；
 4. 与 changes 消费/快照回退衔接；
 5. 覆盖无变化、只追加新帧、本地截断/改写、`replace`、生命周期变化、旧服务端回退等测试。
+
+## 8. 当前实现状态
+
+- `SyncReceipt`、`state.json` 解析已经支持 `receiptVersion`、`verifiedThroughSeq`、
+  `verifiedThroughBatchIndex`、`remoteBatchCount`；旧 receipt 缺失这些字段时按 v1 读取；
+- 插件在 receipt 完整、且本地末序号不早于已验证位置时，用 `/summary` + 从已验证帧
+  开始的 `/batches` 尾部页构建远端视图，不再拉取完整 manifest；
+- 远端 head 与 receipt 相同、批次数量也相同时跳过前缀校验；远端只追加或替换尾帧时，
+  校验从 receipt 帧开始的重叠/新增帧；
+- 推送完成、拉取追平后写回新的 receipt v2 检查点；仅规划/状态查询不升级 receipt；
+- 没有可信 v2 receipt、旧服务端、本地截断/状态不匹配等路径继续回退完整 manifest；
+- 带附件的会话在 receipt v2 带有 `remoteAttachmentCount`、且本地去重附件数不超过它时，
+  跳过历史附件索引覆盖扫描；字段缺失、数量超过缓存值或检查失败时，回退完整 manifest
+  的原始覆盖检查，确认当前本地附件全部已覆盖后写入实际覆盖数量；
+- `/chain` / `/chain-digests` 尚未实现，仍属于 plugin 0.1.9 → server 0.1.7 → plugin 0.1.10 的后续工作。

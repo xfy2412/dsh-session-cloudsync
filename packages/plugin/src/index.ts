@@ -645,6 +645,17 @@ export function apply(ctx: Context, config: Config): void {
   if (statePath === undefined) logger.info('dsh-session-cloudsync: 找不到 DSH home，拉取状态只保存在内存')
   /** 上次成功对齐的 receipt；没有记录的会话走一次完整扫描。 */
   let receipts: Record<string, SyncReceipt> = { ...(initialJournal.receipts ?? {}) }
+  const receiptV2Fields = (receipt: SyncReceipt | undefined): Partial<SyncReceipt> =>
+    receipt?.receiptVersion === 2 && receipt.verifiedThroughSeq !== undefined
+      && receipt.verifiedThroughBatchIndex !== undefined && receipt.remoteBatchCount !== undefined
+      ? {
+          receiptVersion: 2,
+          verifiedThroughSeq: receipt.verifiedThroughSeq,
+          verifiedThroughBatchIndex: receipt.verifiedThroughBatchIndex,
+          remoteBatchCount: receipt.remoteBatchCount,
+          ...receipt.remoteAttachmentCount === undefined ? {} : { remoteAttachmentCount: receipt.remoteAttachmentCount },
+        }
+      : {}
 
   let bindings: WorkspaceBindings = emptyBindings()
   const bindingsDir = statePath === undefined ? undefined : join(dirname(statePath), 'vault')
@@ -2151,6 +2162,10 @@ export function apply(ctx: Context, config: Config): void {
           remoteHeadChainHash: entry.remote.headChainHash,
           formatVersion: entry.remote.formatVersion,
           checkedAt: Date.now(),
+          ...previous?.receiptVersion === 2
+            && previous.remoteHeadChainHash === entry.remote.headChainHash
+            && previous.remoteLastSeq === entry.remote.lastSeq
+            ? receiptV2Fields(previous) : {},
         }
       }
       // 旧任务路径或崩溃可能留下 pending；如果本地已经和远端一致，
@@ -2238,11 +2253,20 @@ export function apply(ctx: Context, config: Config): void {
         })
         perf.progress(progress)
       }
+      const storedReceipt = receipts[task.sessionId]
+      const receiptForTask = storedReceipt?.receiptVersion === 2
+        && (task.direction === 'push'
+          || (storedReceipt.localSizeBytes !== undefined
+            && entry.local?.sizeBytes === storedReceipt.localSizeBytes
+            && storedReceipt.localRevision !== undefined
+            && entry.local?.revision === storedReceipt.localRevision))
+        ? storedReceipt : undefined
       const commonDeps = {
         config: engineConfig,
         onProgress: reportProgress,
         onPerf: (sample: Parameters<typeof perf.metric>[0]) => perf.metric(sample),
         onPerfStart: (sample: Parameters<typeof perf.beginOperation>[0]) => perf.beginOperation(sample),
+        ...receiptForTask === undefined ? {} : { receipt: receiptForTask },
       }
       if (task.direction === 'push') {
         if (deviceLease.snapshot().state !== 'held') {
@@ -2308,6 +2332,13 @@ export function apply(ctx: Context, config: Config): void {
           remoteHeadChainHash: report.headChainHash ?? '',
           formatVersion: entry.local.header.version,
           checkedAt: Date.now(),
+          ...report.receiptCheckpoint === undefined ? {} : {
+            receiptVersion: 2 as const,
+            verifiedThroughSeq: report.receiptCheckpoint.verifiedThroughSeq,
+            verifiedThroughBatchIndex: report.receiptCheckpoint.verifiedThroughBatchIndex,
+            remoteBatchCount: report.receiptCheckpoint.remoteBatchCount,
+          },
+          ...report.remoteAttachmentCount === undefined ? {} : { remoteAttachmentCount: report.remoteAttachmentCount },
         }
         return {
           state: 'done',
@@ -2371,6 +2402,12 @@ export function apply(ctx: Context, config: Config): void {
           remoteHeadChainHash: entry.remote.headChainHash,
           formatVersion: entry.remote.formatVersion,
           checkedAt: Date.now(),
+          ...report.receiptCheckpoint === undefined ? {} : {
+            receiptVersion: 2 as const,
+            verifiedThroughSeq: report.receiptCheckpoint.verifiedThroughSeq,
+            verifiedThroughBatchIndex: report.receiptCheckpoint.verifiedThroughBatchIndex,
+            remoteBatchCount: report.receiptCheckpoint.remoteBatchCount,
+          },
         }
       }
       return {

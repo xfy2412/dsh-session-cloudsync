@@ -59,7 +59,7 @@ import {
 } from '../../shared/src/sealed-frame.ts'
 import { planSessionClosure } from './closure.ts'
 import type { ProjectionWarmInput } from './projection-warm.ts'
-import type { RemoteSessionSummary } from './sync-plan.ts'
+import type { RemoteSessionSummary, SyncReceipt } from './sync-plan.ts'
 
 /**
  * 本地附件读写的宿主桥。
@@ -337,6 +337,8 @@ export interface SyncDeps<Session> {
   readonly onPerfStart?: (sample: SyncPerfStart) => void
   /** 由根会话的本机 cwd 解析 workspaceKey；V2 推送必需。 */
   readonly workspaceKeyOf: (sessionId: string, cwd: string) => string | undefined
+  /** 已持久化的 receipt；有可信 v2 检查点时可用于跳过前缀校验。 */
+  readonly receipt?: SyncReceipt
 }
 
 /** 会话封帧的压缩状态；mixed 表示旧帧未压缩、新帧 zstd。 */
@@ -383,6 +385,17 @@ export interface SessionSyncReport {
   /** 会话生命周期，用于把阻塞决定绑定到具体一代会话。 */
   readonly createdAt?: number
   readonly formatVersion?: number
+  /** 本次验证完成后可写回 receipt v2 的检查点。 */
+  readonly receiptCheckpoint?: ReceiptCheckpoint
+  /** 本次完整附件检查确认，或快速路径沿用的服务器附件计数。 */
+  readonly remoteAttachmentCount?: number
+}
+
+/** receipt v2 中描述“已验证到哪里”的最小检查点。 */
+export interface ReceiptCheckpoint {
+  readonly verifiedThroughSeq: number
+  readonly verifiedThroughBatchIndex: number
+  readonly remoteBatchCount: number
 }
 
 /** 一次同步的总结果。 */
@@ -397,6 +410,8 @@ export interface PullDeps<Session> {
   readonly persistence: PullPersistenceLike
   readonly sessions: SessionsLike<Session>
   readonly config: EngineConfig
+  /** 已持久化的 receipt；有可信 v2 检查点时可用于跳过前缀校验。 */
+  readonly receipt?: SyncReceipt
   /** V2：由远端 workspaceKey 解析本机落点；未映射返回 undefined。 */
   readonly workspacePathOf: (workspaceKey: string) => string | undefined
   /** 拉取完成后挂回工作区；失败由调用方处理。 */
@@ -530,6 +545,8 @@ export interface PullSessionReport {
   readonly formatVersion?: number
   /** 该会话在 cursor 里的 revision；仅未映射会话回填使用。 */
   readonly revision?: number
+  /** 本次验证完成后可写回 receipt v2 的检查点。 */
+  readonly receiptCheckpoint?: ReceiptCheckpoint
 }
 
 /** 一次拉取的总结果。 */
@@ -557,6 +574,10 @@ interface RemoteManifest {
   readonly frames: readonly SealedFrameRef[]
   readonly batches?: readonly SealedFrameRef[]
   readonly batchCount?: number
+  readonly headChainHash?: string
+  readonly compression?: SessionCompression
+  /** false 表示 frames 只含 header + 尾部帧，不能用于扫描历史附件覆盖。 */
+  readonly framesComplete?: boolean
   readonly updatedAt: number
   readonly deletedAt?: number
 }
@@ -787,6 +808,194 @@ async function readManifest(
   return { ...record, frames: refs } as unknown as RemoteManifest
 }
 
+interface RemoteSummaryResponse {
+  readonly sessionId: string
+  readonly formatVersion: number
+  readonly createdAt: number
+  readonly lastSeq: number
+  readonly headChainHash: string
+  readonly manifestDigest?: string
+  readonly batchCount?: number
+  readonly workspaceKey?: string | null
+  readonly tailOpen?: boolean | null
+  readonly safeThroughSeq?: number | null
+  readonly parentSession?: string | null
+  readonly origin?: string | null
+  readonly delegationDepth?: number | null
+  readonly updatedAt?: number
+  readonly deletedAt?: number | null
+  readonly compression?: SessionCompression
+}
+
+/**
+ * 读单个会话摘要；404 返回 undefined。
+ * @param fetchImpl - fetch 实现。
+ * @param base - 服务端地址。
+ * @param token - 设备 token。
+ * @param sessionId - 会话 id。
+ * @returns 摘要或 undefined。
+ */
+async function readRemoteSummary(
+  fetchImpl: typeof fetch,
+  base: string,
+  token: string,
+  sessionId: string,
+): Promise<RemoteSummaryResponse | undefined> {
+  const { status, body } = await requestJson(
+    fetchImpl, base, `/v2/sessions/${encodeURIComponent(sessionId)}/summary`, token,
+  )
+  if (status === 404) return undefined
+  if (status !== 200) {
+    const error = errorOf(body)
+    throw new SyncHttpError(error.message, status, error.code)
+  }
+  if (body === null || typeof body !== 'object') throw new Error('summary 响应不是对象')
+  const value = (body as Record<string, unknown>)['value']
+  if (value === null || typeof value !== 'object') throw new Error('summary 响应缺少 value')
+  return value as RemoteSummaryResponse
+}
+
+/**
+ * 读一页批次引用，并用 expectedManifestDigest 检查版本。
+ * @param fetchImpl - fetch 实现。
+ * @param base - 服务端地址。
+ * @param token - 设备 token。
+ * @param sessionId - 会话 id。
+ * @param from - 起始帧下标。
+ * @param limit - 本页上限。
+ * @param manifestDigest - 期望的 manifest 摘要。
+ * @returns 本页引用和远端总帧数。
+ */
+async function readRemoteBatchRefsPage(
+  fetchImpl: typeof fetch,
+  base: string,
+  token: string,
+  sessionId: string,
+  from: number,
+  limit: number,
+  manifestDigest: string,
+): Promise<{ readonly batches: readonly SealedFrameRef[]; readonly batchCount: number }> {
+  const params = new URLSearchParams({
+    from: String(from),
+    limit: String(limit),
+    expectedManifestDigest: manifestDigest,
+  })
+  const { status, body } = await requestJson(
+    fetchImpl, base, `/v2/sessions/${encodeURIComponent(sessionId)}/batches?${params.toString()}`, token,
+  )
+  if (status !== 200) {
+    const error = errorOf(body)
+    throw new SyncHttpError(error.message, status, error.code)
+  }
+  if (body === null || typeof body !== 'object') throw new Error('batches 响应不是对象')
+  const value = (body as Record<string, unknown>)['value']
+  if (value === null || typeof value !== 'object') throw new Error('batches 响应缺少 value')
+  const page = value as Record<string, unknown>
+  if (page['manifestDigest'] !== manifestDigest) throw new Error('batches 的 manifestDigest 与摘要不一致')
+  const batches = page['batches']
+  const batchCount = page['batchCount']
+  if (!Array.isArray(batches) || typeof batchCount !== 'number' || !Number.isSafeInteger(batchCount)) {
+    throw new Error('batches 响应缺少有效的 batches/batchCount')
+  }
+  return { batches: batches as SealedFrameRef[], batchCount }
+}
+
+/**
+ * 有可信 receipt v2 时，用摘要 + 从已验证帧开始的尾部批次重建远端视图。
+ * 无 receipt、旧服务端或摘要不完整时回退完整 manifest。
+ * @param fetchImpl - fetch 实现。
+ * @param base - 服务端地址。
+ * @param token - 设备 token。
+ * @param sessionId - 会话 id。
+ * @param receipt - 已持久化的 receipt。
+ * @returns 远端 manifest（frames 可能只是 header + 尾部帧）或 undefined。
+ */
+async function readRemoteManifestForReceipt(
+  fetchImpl: typeof fetch,
+  base: string,
+  token: string,
+  sessionId: string,
+  receipt: SyncReceipt | undefined,
+): Promise<RemoteManifest | undefined> {
+  const version = receipt?.receiptVersion
+  const fromIndex = receipt?.verifiedThroughBatchIndex
+  const verifiedSeq = receipt?.verifiedThroughSeq
+  const priorBatchCount = receipt?.remoteBatchCount
+  if (receipt === undefined || version !== 2
+    || fromIndex === undefined || verifiedSeq === undefined || priorBatchCount === undefined) {
+    return readManifest(fetchImpl, base, token, sessionId)
+  }
+  const summary = await readRemoteSummary(fetchImpl, base, token, sessionId)
+  if (summary === undefined) return undefined
+  if (summary.manifestDigest === undefined || summary.batchCount === undefined
+    || summary.updatedAt === undefined) {
+    return readManifest(fetchImpl, base, token, sessionId)
+  }
+  if (!(await healthCapabilities(fetchImpl, base, token)).includes('batches')) {
+    return readManifest(fetchImpl, base, token, sessionId)
+  }
+  if (fromIndex < 0 || fromIndex >= summary.batchCount
+    || priorBatchCount < 1 || summary.batchCount < priorBatchCount) {
+    return readManifest(fetchImpl, base, token, sessionId)
+  }
+  const headerRef = await readRemoteHeaderRefFromBatches(
+    fetchImpl, base, token, sessionId, summary,
+  )
+  const tail: SealedFrameRef[] = []
+  const unchangedHead = summary.headChainHash === receipt.remoteHeadChainHash
+  const unchangedCount = summary.batchCount === priorBatchCount
+  if (!(unchangedHead && unchangedCount)) {
+    let from = Math.max(fromIndex, 1)
+    while (from < summary.batchCount) {
+      const page = await readRemoteBatchRefsPage(
+        fetchImpl, base, token, sessionId, from, 1000, summary.manifestDigest,
+      )
+      if (page.batchCount !== summary.batchCount) throw new Error('batches 的 batchCount 与摘要不一致')
+      if (page.batches.length === 0) throw new Error('batches 返回空页但尚未覆盖全部帧')
+      tail.push(...page.batches)
+      from += page.batches.length
+    }
+  }
+  const frames = [headerRef, ...tail]
+  return {
+    sessionId,
+    formatVersion: summary.formatVersion,
+    createdAt: summary.createdAt,
+    lastSeq: summary.lastSeq,
+    headChainHash: summary.headChainHash,
+    ...summary.compression === undefined ? {} : { compression: summary.compression },
+    ...summary.workspaceKey === undefined || summary.workspaceKey === null ? {} : { workspaceKey: summary.workspaceKey },
+    ...summary.tailOpen === undefined || summary.tailOpen === null ? {} : { tailOpen: summary.tailOpen },
+    ...summary.safeThroughSeq === undefined || summary.safeThroughSeq === null ? {} : { safeThroughSeq: summary.safeThroughSeq },
+    ...summary.parentSession === undefined || summary.parentSession === null ? {} : { parentSession: summary.parentSession },
+    ...summary.origin === undefined || summary.origin === null ? {} : { origin: summary.origin },
+    ...summary.delegationDepth === undefined || summary.delegationDepth === null ? {} : { delegationDepth: summary.delegationDepth },
+    updatedAt: summary.updatedAt,
+    ...summary.deletedAt === undefined || summary.deletedAt === null ? {} : { deletedAt: summary.deletedAt },
+    frames,
+    batches: frames,
+    batchCount: summary.batchCount,
+    framesComplete: false,
+  }
+}
+
+/**
+ * 从远端帧位置和已验证序号生成 receipt v2 检查点。
+ * @param remote - 远端 manifest（frames 可以是尾部子集）。
+ * @param verifiedThroughSeq - 已验证到的本地末序号。
+ * @returns 检查点；找不到对应帧时为 undefined。
+ */
+function receiptCheckpointOf(remote: RemoteManifest, verifiedThroughSeq: number): ReceiptCheckpoint | undefined {
+  const batchCount = remote.batchCount ?? remote.frames.length
+  if (batchCount < 1) return undefined
+  if (verifiedThroughSeq < 0) {
+    return { verifiedThroughSeq, verifiedThroughBatchIndex: 0, remoteBatchCount: batchCount }
+  }
+  const frame = remote.frames.find((item) => item.index > 0 && item.seqFrom <= verifiedThroughSeq && item.seqTo >= verifiedThroughSeq)
+  if (frame === undefined) return undefined
+  return { verifiedThroughSeq, verifiedThroughBatchIndex: frame.index, remoteBatchCount: batchCount }
+}
+
 /**
  * 上传一个 blob。
  * @param fetchImpl - fetch 实现。
@@ -963,7 +1172,7 @@ async function remoteAttachmentCoverage(
  * @param sessionKey - 会话密钥。
  * @param events - 本地完整事件。
  * @param remote - 远端 manifest；新会话不补历史。
- * @returns 尚未被远端索引覆盖的附件引用。
+ * @returns 尚未被远端索引覆盖的附件引用，以及远端已覆盖的去重附件数。
  */
 async function attachmentBackfillRefs(
   fetchImpl: typeof fetch,
@@ -973,12 +1182,12 @@ async function attachmentBackfillRefs(
   sessionKey: Buffer,
   events: readonly SyncEvent[],
   remote: RemoteManifest | undefined,
-): Promise<AttachmentRef[]> {
-  if (remote === undefined) return []
+): Promise<{ readonly refs: readonly AttachmentRef[]; readonly coveredCount: number }> {
+  if (remote === undefined) return { refs: [], coveredCount: 0 }
   const refs = collectAttachmentRefs(events)
-  if (refs.length === 0) return []
+  if (refs.length === 0) return { refs: [], coveredCount: 0 }
   const covered = await remoteAttachmentCoverage(fetchImpl, base, token, sessionId, sessionKey, remote)
-  return refs.filter((ref) => !covered.has(ref.attachmentId))
+  return { refs: refs.filter((ref) => !covered.has(ref.attachmentId)), coveredCount: covered.size }
 }
 
 /**
@@ -1855,8 +2064,29 @@ async function syncSession<Session>(
   const tailOpen = deps.isTailOpen?.(events) ?? false
   const cwdNonPortable = cwdNonPortableOf(events, cwd)
   let safeThroughSeq = safeThroughSeqOf(events, tailOpen)
-  const remote = await readManifest(fetchImpl, base, deps.config.token, sessionId)
-  const remoteCompression = remote === undefined ? undefined : compressionOfFrames(remote.frames)
+  const receipt = deps.receipt
+  const localAttachmentCount = new Set(
+    collectAttachmentRefs(events).map((ref) => ref.attachmentId),
+  ).size
+  const baseReceiptUsable = receipt?.receiptVersion === 2
+    && receipt.verifiedThroughSeq !== undefined
+    && receipt.verifiedThroughBatchIndex !== undefined
+    && receipt.remoteBatchCount !== undefined
+    && localLast >= receipt.verifiedThroughSeq
+  const cachedAttachmentCount = baseReceiptUsable ? receipt?.remoteAttachmentCount : undefined
+  const attachmentCountHit = cachedAttachmentCount !== undefined && localAttachmentCount <= cachedAttachmentCount
+  // 有本地附件但没有可信数量缓存时，必须回到完整 manifest 做原始覆盖检查；
+  // 数量命中时则直接复用 receipt，不再扫描历史附件索引。
+  const needsAttachmentCoverageCheck = deps.attachments !== undefined
+    && localAttachmentCount > 0
+    && !attachmentCountHit
+  const usableReceipt = baseReceiptUsable && !needsAttachmentCoverageCheck ? receipt : undefined
+  const remote = await readRemoteManifestForReceipt(
+    fetchImpl, base, deps.config.token, sessionId, usableReceipt,
+  )
+  const remoteCompression = remote === undefined
+    ? undefined
+    : (remote.compression ?? compressionOfFrames(remote.frames))
 
   // 已经有远端 manifest 的会话沿用远端 key：映射到本地路径后，旧会话不会
   // 因为路径的推送身份变化而被判成 diverged；新会话才使用本地解析的 key。
@@ -1914,12 +2144,24 @@ async function syncSession<Session>(
   const startAfterSeq = remote?.lastSeq ?? -1
   let totalEvents = Math.max(0, events.length - (startAfterSeq + 1))
   if (remote !== undefined && totalEvents === 0) {
+    const remoteBatchCount = remote.batchCount ?? remote.frames.length
+    const headChainHash = remote.headChainHash ?? remote.frames.at(-1)?.chainHash
     return {
       sessionId, status: 'up-to-date', totalEvents: 0, doneEvents: 0, tailOpen,
       lastSeq: localLast,
-      ...remote.frames.at(-1) === undefined ? {} : { headChainHash: remote.frames.at(-1)!.chainHash },
+      ...headChainHash === undefined ? {} : { headChainHash },
       ...remoteCompression === undefined ? {} : { compression: remoteCompression },
       ...cwdNonPortable ? { cwdNonPortable } : {},
+      ...cachedAttachmentCount === undefined ? {} : { remoteAttachmentCount: cachedAttachmentCount },
+      ...remoteBatchCount > 0 && remote.frames[0] !== undefined
+        ? {
+            receiptCheckpoint: {
+              verifiedThroughSeq: localLast,
+              verifiedThroughBatchIndex: remoteBatchCount - 1,
+              remoteBatchCount,
+            },
+          }
+        : {},
     }
   }
 
@@ -1944,11 +2186,13 @@ async function syncSession<Session>(
   })
   await yieldToEventLoop()
 
-  let index = remote === undefined ? 1 : remote.frames.length
-  const baseIndex = remote === undefined ? -1 : remote.frames.length - 1
+  const priorBatchCount = remote?.batchCount ?? remote?.frames.length ?? 0
+  const priorHeadChainHash = remote?.headChainHash ?? remote?.frames.at(-1)?.chainHash
+  let index = remote === undefined ? 1 : priorBatchCount
+  const baseIndex = remote === undefined ? -1 : priorBatchCount - 1
   const baseChainHash = remote === undefined
     ? null
-    : remote.frames[remote.frames.length - 1]!.chainHash
+    : priorHeadChainHash ?? null
   const frames: SealedFrameRef[] = []
   let pushedBatches = 0
   let doneEvents = 0
@@ -2049,13 +2293,21 @@ async function syncSession<Session>(
     && (await healthCapabilities(fetchImpl, base, deps.config.token)).includes('attachment-index')
   const attachmentRun = new Map<string, AttachmentRunEntry>()
   const frameAttachments = new Map<number, FrameAttachmentFields>()
+  let attachmentCoverageCount = attachmentCountHit ? cachedAttachmentCount : undefined
   // 历史缺失附件：只在下一次真实事件帧上补一次索引；不伪造空帧或改尾帧。
+  // receipt 与服务器附件数量缓存都可用时直接跳过覆盖扫描；缓存缺失或本地
+  // 附件数量已超过缓存值，就回退完整 manifest 的原始覆盖检查。
   let backfillRefs: AttachmentRef[] = []
-  if (attachmentsEnabled && remote !== undefined) {
+  if (attachmentsEnabled && remote !== undefined && remote.framesComplete !== false
+    && localAttachmentCount > 0 && !attachmentCountHit) {
     try {
-      backfillRefs = await attachmentBackfillRefs(
+      const scan = await attachmentBackfillRefs(
         fetchImpl, base, deps.config.token, sessionId, sessionKey, events, remote,
       )
+      backfillRefs = [...scan.refs]
+      // 只有确认当前所有本地附件都被覆盖时才记录数量；仍有缺失就让下一次
+      // 再走原始检查，避免把不完整结果当成缓存。
+      if (backfillRefs.length === 0) attachmentCoverageCount = scan.coveredCount
     } catch (error: unknown) {
       deps.logger?.warn(`附件索引补传检测失败：${error instanceof Error ? error.message : String(error)}`)
     }
@@ -2141,13 +2393,19 @@ async function syncSession<Session>(
   return {
     sessionId,
     status: 'pushed',
-    compression: compressionOfFrames([...(remote?.frames ?? []), ...frames]),
+    compression: remote?.compression ?? compressionOfFrames([...(remote?.frames ?? []), ...frames]),
     batches: pushedBatches,
     bytes: totalBytes,
     totalEvents,
     doneEvents: totalEvents,
     lastSeq: localLast,
     ...frames.at(-1) === undefined ? {} : { headChainHash: frames.at(-1)!.chainHash },
+    receiptCheckpoint: {
+      verifiedThroughSeq: localLast,
+      verifiedThroughBatchIndex: priorBatchCount + frames.length - 1,
+      remoteBatchCount: priorBatchCount + frames.length,
+    },
+    ...attachmentCoverageCount === undefined ? {} : { remoteAttachmentCount: attachmentCoverageCount },
     tailOpen,
     ...cwdNonPortable ? { cwdNonPortable } : {},
   }
@@ -2878,7 +3136,7 @@ export async function pullSessionTask<Session>(
   if (base === '') throw new Error('serverUrl 非法')
   const master = await deriveMasterKeyCached(config.passphrase, resolveSalt(config, base))
   const fetchImpl = withRequestTimeout(deps.fetch ?? fetch, deps.config.requestTimeoutMs)
-  const loaded = await loadRemoteHeader(fetchImpl, base, config.token, master, sessionId)
+  const loaded = await loadRemoteHeader(fetchImpl, base, config.token, master, sessionId, deps.receipt)
   if (loaded.remote.deletedAt !== undefined) return { sessionId, status: 'tombstone', totalEvents: 0 }
   const workspaceKey = await resolveWorkspaceKey(loaded, fetchImpl, base, config.token, master, () => undefined)
   const workspacePath = workspaceKey === undefined ? undefined : deps.workspacePathOf(workspaceKey)
@@ -2907,7 +3165,19 @@ export async function pullSessionTask<Session>(
     || report.status === 'local-ahead') {
     await deps.afterApply?.(sessionId)
   }
-  return report
+  if (report.status !== 'pulled' && report.status !== 'partial' && report.status !== 'up-to-date') return report
+  const safe = loaded.remote.safeThroughSeq ?? loaded.remote.lastSeq
+  const checkpoint = receiptCheckpointOf(loaded.remote, safe)
+    ?? (deps.receipt?.receiptVersion === 2 && deps.receipt.verifiedThroughSeq === safe
+      && deps.receipt.verifiedThroughBatchIndex !== undefined
+      && deps.receipt.remoteBatchCount !== undefined
+      ? {
+          verifiedThroughSeq: safe,
+          verifiedThroughBatchIndex: deps.receipt.verifiedThroughBatchIndex,
+          remoteBatchCount: deps.receipt.remoteBatchCount,
+        }
+      : undefined)
+  return checkpoint === undefined ? report : { ...report, receiptCheckpoint: checkpoint }
 }
 
 /**
@@ -3266,8 +3536,9 @@ async function loadRemoteHeader(
   token: string,
   master: Buffer,
   sessionId: string,
+  receipt?: SyncReceipt,
 ): Promise<LoadedRemote> {
-  const remote = await readManifest(fetchImpl, base, token, sessionId)
+  const remote = await readRemoteManifestForReceipt(fetchImpl, base, token, sessionId, receipt)
   if (remote === undefined) throw new Error('游标指向的会话没有 manifest')
   if (remote.deletedAt !== undefined) return { remote }
   const sessionKey = sessionKeyOf(master, sessionId)
