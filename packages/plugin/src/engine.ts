@@ -59,6 +59,7 @@ import {
 } from '../../shared/src/sealed-frame.ts'
 import { planSessionClosure } from './closure.ts'
 import type { ProjectionWarmInput } from './projection-warm.ts'
+import type { RemoteSessionSummary } from './sync-plan.ts'
 
 /**
  * 本地附件读写的宿主桥。
@@ -78,6 +79,8 @@ export interface AttachmentBridge {
 
 /** 服务端能力缓存时长；服务端升级后一分钟内生效。 */
 const CAPABILITY_TTL_MS = 60 * 1000
+/** 规划阶段补读会话头批次引用的并发上限。 */
+const METADATA_REF_CONCURRENCY = 4
 
 /**
  * 跨设备插件版本同步的服务端能力。
@@ -90,6 +93,8 @@ export const PLUGIN_SYNC_CAPABILITY = 'plugin-version-sync'
 
 /** 服务端能力缓存：`base|token` → 能力集合与采集时间。 */
 const capabilityCache = new Map<string, { readonly at: number; readonly capabilities: readonly string[] }>()
+/** 同一服务地址/token 的能力检查并发合并，避免一批请求同时穿透缓存。 */
+const capabilityInflight = new Map<string, Promise<readonly string[]>>()
 
 /**
  * 读服务端 `/health` 的能力集合；带短缓存，供附件门控使用。
@@ -98,7 +103,7 @@ const capabilityCache = new Map<string, { readonly at: number; readonly capabili
  * @param token - 设备 token。
  * @returns 能力集合；请求失败时为空数组。
  */
-async function healthCapabilities(
+export async function healthCapabilities(
   fetchImpl: typeof fetch,
   base: string,
   token: string,
@@ -106,18 +111,26 @@ async function healthCapabilities(
   const key = `${base}|${token}`
   const cached = capabilityCache.get(key)
   if (cached !== undefined && Date.now() - cached.at < CAPABILITY_TTL_MS) return cached.capabilities
-  try {
-    const { status, body } = await requestJson(fetchImpl, base, '/health', token)
-    if (status !== 200 || body === null || typeof body !== 'object') return []
-    const server = (body as Record<string, unknown>)['server']
-    if (server === null || typeof server !== 'object') return []
-    const raw = (server as Record<string, unknown>)['capabilities']
-    const capabilities = Array.isArray(raw) ? raw.filter((value): value is string => typeof value === 'string') : []
-    capabilityCache.set(key, { at: Date.now(), capabilities })
-    return capabilities
-  } catch {
-    return []
-  }
+  const pending = capabilityInflight.get(key)
+  if (pending !== undefined) return await pending
+  const check = (async (): Promise<readonly string[]> => {
+    try {
+      const { status, body } = await requestJson(fetchImpl, base, '/health', token)
+      if (status !== 200 || body === null || typeof body !== 'object') return []
+      const server = (body as Record<string, unknown>)['server']
+      if (server === null || typeof server !== 'object') return []
+      const raw = (server as Record<string, unknown>)['capabilities']
+      const capabilities = Array.isArray(raw) ? raw.filter((value): value is string => typeof value === 'string') : []
+      capabilityCache.set(key, { at: Date.now(), capabilities })
+      return capabilities
+    } catch {
+      return []
+    } finally {
+      capabilityInflight.delete(key)
+    }
+  })()
+  capabilityInflight.set(key, check)
+  return await check
 }
 
 /** 服务端会话头/快照里本引擎需要的字段。 */
@@ -2276,13 +2289,16 @@ export interface RemoteSessionMeta {
 
 /**
  * 从远端加密头读取树元数据，供尚未提供摘要树字段的旧服务端兼容使用。
+ * 新服务端优先使用已有摘要 + `/batches` 首页，不再为读一个 header 拉整份 manifest。
  * @param deps - 至少包含 config 与可选 fetch。
  * @param sessionId - 远端会话 id。
+ * @param summary - 已从 `/v2/sessions` 快照取得的同一会话摘要；有它时可走 batches 快路径。
  * @returns 元数据；服务端缺少会话时抛出。
  */
 export async function readRemoteSessionMeta<Session>(
   deps: Pick<PullDeps<Session>, 'config' | 'fetch'>,
   sessionId: string,
+  summary?: RemoteSessionSummary,
 ): Promise<RemoteSessionMeta> {
   const config = deps.config
   if (config.serverUrl.trim() === '' || config.token.trim() === '' || config.passphrase === '') {
@@ -2292,6 +2308,13 @@ export async function readRemoteSessionMeta<Session>(
   if (base === '') throw new Error('serverUrl 非法')
   const master = await deriveMasterKeyCached(config.passphrase, resolveSalt(config, base))
   const fetchImpl = withRequestTimeout(deps.fetch ?? fetch, deps.config.requestTimeoutMs)
+  if (summary !== undefined && summary.manifestDigest !== undefined
+    && (await healthCapabilities(fetchImpl, base, config.token)).includes('batches')) {
+    const header = await readRemoteHeaderFromBatches(
+      fetchImpl, base, config.token, master, sessionId, summary,
+    )
+    return remoteSessionMetaFromSummary(summary, header)
+  }
   const loaded = await loadRemoteHeader(fetchImpl, base, config.token, master, sessionId)
   const remote = loaded.remote
   const head = remote.frames[remote.frames.length - 1]
@@ -2310,6 +2333,240 @@ export async function readRemoteSessionMeta<Session>(
     ...loaded.meta?.delegationDepth === undefined ? {} : { delegationDepth: loaded.meta.delegationDepth },
     ...remote.deletedAt === undefined ? {} : { deletedAt: remote.deletedAt },
   }
+}
+
+/**
+ * 用 summary 的 manifestDigest 锁定版本，读 `/batches` 首页的 header 引用。
+ * @param fetchImpl - 带超时的 fetch。
+ * @param base - 服务端地址。
+ * @param token - 设备 token。
+ * @param sessionId - 会话 id。
+ * @param summary - 已读取的会话摘要。
+ * @returns 会话头引用。
+ */
+async function readRemoteHeaderRefFromBatches(
+  fetchImpl: typeof fetch,
+  base: string,
+  token: string,
+  sessionId: string,
+  summary: Pick<RemoteSessionSummary, 'manifestDigest' | 'createdAt' | 'formatVersion'>,
+): Promise<SealedFrameRef> {
+  const params = new URLSearchParams({ from: '0', limit: '1' })
+  if (summary.manifestDigest !== undefined) params.set('expectedManifestDigest', summary.manifestDigest)
+  const { status, body } = await requestJson(
+    fetchImpl,
+    base,
+    `/v2/sessions/${encodeURIComponent(sessionId)}/batches?${params.toString()}`,
+    token,
+  )
+  if (status !== 200) {
+    const error = errorOf(body)
+    throw new SyncHttpError(error.message, status, error.code)
+  }
+  if (body === null || typeof body !== 'object') throw new Error('batches 响应不是对象')
+  const value = (body as Record<string, unknown>)['value']
+  if (value === null || typeof value !== 'object') throw new Error('batches 响应缺少 value')
+  const page = value as Record<string, unknown>
+  if (summary.manifestDigest !== undefined && page['manifestDigest'] !== summary.manifestDigest) {
+    throw new Error('batches 的 manifestDigest 与摘要不一致')
+  }
+  const refs = page['batches']
+  if (!Array.isArray(refs)) throw new Error('batches 响应的 batches 不是数组')
+  const headerRef = refs[0] as SealedFrameRef | undefined
+  if (headerRef === undefined) throw new Error('batches 响应缺少会话头')
+  if (headerRef.index !== 0) throw new Error('batches 首页不是会话头')
+  return headerRef
+}
+
+/**
+ * 解密并校验会话头。
+ * @param sealed - header blob 密文。
+ * @param headerRef - header 引用。
+ * @param master - 主密钥。
+ * @param sessionId - 会话 id。
+ * @param summary - 摘要。
+ * @returns 会话头元数据。
+ */
+function openRemoteHeader(
+  sealed: Buffer,
+  headerRef: SealedFrameRef,
+  master: Buffer,
+  sessionId: string,
+  summary: Pick<RemoteSessionSummary, 'manifestDigest' | 'createdAt' | 'formatVersion'>,
+): SessionHeaderMeta {
+  const meta = openHeader(sealed, headerRef, sessionId, sessionKeyOf(master, sessionId))
+  if (meta.createdAt !== summary.createdAt) throw new Error('会话头 createdAt 与摘要不一致')
+  if (meta.formatVersion !== summary.formatVersion) throw new Error('会话头 formatVersion 与摘要不一致')
+  return meta
+}
+
+/**
+ * 用 summary 的 manifestDigest 锁定版本，读 `/batches` 首页的 header 引用并解密。
+ * @param fetchImpl - 带超时的 fetch。
+ * @param base - 服务端地址。
+ * @param token - 设备 token。
+ * @param master - 主密钥。
+ * @param sessionId - 会话 id。
+ * @param summary - 已读取的会话摘要。
+ * @returns 会话头元数据。
+ */
+async function readRemoteHeaderFromBatches(
+  fetchImpl: typeof fetch,
+  base: string,
+  token: string,
+  master: Buffer,
+  sessionId: string,
+  summary: Pick<RemoteSessionSummary, 'manifestDigest' | 'createdAt' | 'formatVersion'>,
+): Promise<SessionHeaderMeta> {
+  const headerRef = await readRemoteHeaderRefFromBatches(fetchImpl, base, token, sessionId, summary)
+  const sealed = await downloadBlob(fetchImpl, base, token, headerRef.blobSha256)
+  return openRemoteHeader(sealed, headerRef, master, sessionId, summary)
+}
+
+/** 规划补读的一个会话摘要。 */
+export interface RemoteSessionMetaInput {
+  readonly sessionId: string
+  readonly summary: RemoteSessionSummary
+}
+
+/** 批量补读结果：成功项和逐会话错误。 */
+export interface RemoteSessionMetaBatchResult {
+  readonly metas: ReadonlyMap<string, RemoteSessionMeta>
+  readonly errors: ReadonlyMap<string, string>
+}
+
+/**
+ * 批量补读多个会话的加密树元数据。
+ *
+ * 有 `batches` capability 且摘要带 `manifestDigest` 时，先并发取各会话的
+ * `/batches` 首页引用，再把 header blob 合并成批量读取；任何一项失败只记入
+ * errors，不拖累其他会话。旧服务端仍回退到逐会话 manifest。
+ * @param deps - 至少包含 config 与可选 fetch。
+ * @param requests - 需要补读的会话摘要。
+ * @returns 成功项与逐会话错误。
+ */
+export async function readRemoteSessionMetas<Session>(
+  deps: Pick<PullDeps<Session>, 'config' | 'fetch'>,
+  requests: readonly RemoteSessionMetaInput[],
+): Promise<RemoteSessionMetaBatchResult> {
+  const metas = new Map<string, RemoteSessionMeta>()
+  const errors = new Map<string, string>()
+  if (requests.length === 0) return { metas, errors }
+
+  const config = deps.config
+  if (config.serverUrl.trim() === '' || config.token.trim() === '' || config.passphrase === '') {
+    throw new Error('serverUrl / token / passphrase 未配置全')
+  }
+  const base = normalizeBase(config.serverUrl)
+  if (base === '') throw new Error('serverUrl 非法')
+  const master = await deriveMasterKeyCached(config.passphrase, resolveSalt(config, base))
+  const fetchImpl = withRequestTimeout(deps.fetch ?? fetch, deps.config.requestTimeoutMs)
+  const batchesSupported = (await healthCapabilities(fetchImpl, base, config.token)).includes('batches')
+
+  const fallback: RemoteSessionMetaInput[] = []
+  const eligible: RemoteSessionMetaInput[] = []
+  for (const request of requests) {
+    if (batchesSupported && request.summary.manifestDigest !== undefined) eligible.push(request)
+    else fallback.push(request)
+  }
+
+  for (const request of fallback) {
+    try {
+      metas.set(request.sessionId, await readRemoteSessionMeta(deps, request.sessionId, request.summary))
+    } catch (error: unknown) {
+      errors.set(request.sessionId, error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  if (eligible.length > 0) {
+    const refs = await mapWithConcurrency(eligible, METADATA_REF_CONCURRENCY, async (request) => {
+      try {
+        const headerRef = await readRemoteHeaderRefFromBatches(
+          fetchImpl, base, config.token, request.sessionId, request.summary,
+        )
+        return { request, headerRef }
+      } catch (error: unknown) {
+        errors.set(request.sessionId, error instanceof Error ? error.message : String(error))
+        return undefined
+      }
+    })
+    const valid = refs.filter((entry): entry is NonNullable<typeof entry> => entry !== undefined)
+    let blobs: ReadonlyMap<string, Buffer> | undefined
+    if (valid.length > 0) {
+      const unique = [...new Set(valid.map((entry) => entry.headerRef.blobSha256))]
+      try {
+        blobs = await downloadBlobs(fetchImpl, base, config.token, unique)
+      } catch {
+        blobs = undefined
+      }
+    }
+    for (const { request, headerRef } of valid) {
+      try {
+        let sealed = blobs?.get(headerRef.blobSha256)
+        if (sealed === undefined) {
+          sealed = await downloadBlob(fetchImpl, base, config.token, headerRef.blobSha256)
+        }
+        const meta = openRemoteHeader(sealed, headerRef, master, request.sessionId, request.summary)
+        metas.set(request.sessionId, remoteSessionMetaFromSummary(request.summary, meta))
+      } catch (error: unknown) {
+        errors.set(request.sessionId, error instanceof Error ? error.message : String(error))
+      }
+    }
+  }
+
+  return { metas, errors }
+}
+
+/**
+ * 用摘要和会话头组装规划元数据。
+ * @param summary - 会话摘要。
+ * @param header - 解密后的会话头元数据。
+ * @returns 规划元数据。
+ */
+function remoteSessionMetaFromSummary(
+  summary: RemoteSessionSummary,
+  header: SessionHeaderMeta,
+): RemoteSessionMeta {
+  return {
+    sessionId: summary.sessionId,
+    formatVersion: summary.formatVersion,
+    createdAt: summary.createdAt,
+    lastSeq: summary.lastSeq,
+    headChainHash: summary.headChainHash,
+    ...summary.workspaceKey == null ? {} : { workspaceKey: summary.workspaceKey },
+    ...summary.safeThroughSeq === undefined ? {} : { safeThroughSeq: summary.safeThroughSeq },
+    ...summary.tailOpen === undefined ? {} : { tailOpen: summary.tailOpen },
+    ...header.parentSession === undefined ? {} : { parentSession: header.parentSession },
+    ...header.origin === undefined ? {} : { origin: header.origin },
+    ...header.delegationDepth === undefined ? {} : { delegationDepth: header.delegationDepth },
+    ...summary.deletedAt == null ? {} : { deletedAt: summary.deletedAt },
+  }
+}
+
+/**
+ * 按固定并发上限执行异步任务，保持结果顺序。
+ * @param items - 输入项。
+ * @param limit - 最大并发数。
+ * @param worker - 单任务处理函数。
+ * @returns 与输入同序的结果。
+ */
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  let next = 0
+  const run = async (): Promise<void> => {
+    while (true) {
+      const index = next
+      next += 1
+      if (index >= items.length) return
+      results[index] = await worker(items[index]!, index)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(Math.max(1, limit), items.length) }, () => run()))
+  return results
 }
 
 /** `/health` 的相关字段。 */

@@ -8,8 +8,11 @@ import { createTempHome } from '../../../tests/helpers/tmp-home.mjs'
 import {
   classifySyncError,
   correctCwd,
+  healthCapabilities,
   probeServer,
   pullSessionTask,
+  readRemoteSessionMeta,
+  readRemoteSessionMetas,
   syncOnce as syncOnceRaw,
   verifyPassphrase,
   SyncHttpError,
@@ -126,6 +129,81 @@ const sessions = {
   flush: async () => true,
 }
 
+test('服务端能力检查：并发调用共享同一个 /health 请求', async () => {
+  let calls = 0
+  const fetchImpl = async (input) => {
+    if (!String(input).endsWith('/health')) return new Response('', { status: 404 })
+    calls += 1
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    return new Response(JSON.stringify({ server: { capabilities: ['batches'] } }), { status: 200 })
+  }
+  const base = 'http://capability-coalesce.test'
+  const results = await Promise.all(Array.from({ length: 8 }, () =>
+    healthCapabilities(fetchImpl, base, 'test-token')))
+  assert.equal(calls, 1)
+  for (const capabilities of results) assert.deepEqual(capabilities, ['batches'])
+})
+
+test('读接口：多个会话的 header blob 走批量下载，不读 manifest', async () => {
+  const temp = createTempHome('plugin-meta-batch')
+  try {
+    const db = openDatabase(temp.dataDir)
+    const device = createDevice(db, 'meta-batch-test')
+    const { base, close } = await listenServer(db, temp.dataDir)
+    try {
+      await holdLease(base, device)
+      const workspaceKey = 'meta-batch-workspace-0001'
+      const config = {
+        serverUrl: base,
+        token: device.token,
+        passphrase: 'batch header pass',
+        batchEvents: 2,
+      }
+      for (const [sessionId, createdAt] of [['session-meta-a', 101], ['session-meta-b', 102]]) {
+        const header = {
+          id: sessionId,
+          version: 4,
+          createdAt,
+          isSeeded: false,
+          delegationDepth: 0,
+          cwd: localCwd,
+        }
+        const pushed = await syncOnce({
+          persistence: fakeStore(header, events(0, 1)),
+          sessions,
+          config,
+          isTailOpen: () => false,
+          workspaceKeyOf: () => workspaceKey,
+        })
+        assert.equal(pushed.sessions[0].status, 'pushed')
+      }
+
+      const listed = await call(base, '/v2/sessions?limit=200', { token: device.token })
+      const summaries = listed.body.value.sessions
+        .filter((item) => item.sessionId.startsWith('session-meta-'))
+      assert.equal(summaries.length, 2)
+      const requests = []
+      const batch = await readRemoteSessionMetas({
+        config,
+        fetch: (input, init) => {
+          requests.push(String(input))
+          return fetch(input, init)
+        },
+      }, summaries.map((summary) => ({ sessionId: summary.sessionId, summary })))
+      assert.equal(batch.errors.size, 0)
+      assert.equal(batch.metas.size, 2)
+      assert.ok(requests.includes(`${base}/v2/blobs/batch/read`), 'header blob 走批量下载')
+      assert.ok(requests.every((url) => !url.includes('/manifest')), '批量补读不读取 manifest')
+      assert.equal(requests.filter((url) => url.includes('/v2/sessions/') && url.includes('/batches?')).length, 2)
+    } finally {
+      await close()
+      db.close()
+    }
+  } finally {
+    temp.dispose()
+  }
+})
+
 test('V2 推送写入 workspaceKey，拉取按映射落点，未映射不 apply', async () => {
   const temp = createTempHome('plugin-v2')
   try {
@@ -189,6 +267,29 @@ test('V2 推送写入 workspaceKey，拉取按映射落点，未映射不 apply'
       assert.equal(manifest.body.value.manifest.workspaceKey, workspaceKey)
       assert.equal(manifest.body.value.manifest.batches[0].compression, 'zstd')
       assert.equal(manifest.body.value.manifest.batches[1].compression, 'zstd')
+
+      const listed = await call(base, '/v2/sessions?limit=200', { token: device.token })
+      const summary = listed.body.value.sessions.find((item) => item.sessionId === sessionId)
+      assert.ok(summary, '会话快照里能找到刚推送的摘要')
+      const metaRequests = []
+      const meta = await readRemoteSessionMeta({
+        config,
+        fetch: (input, init) => {
+          metaRequests.push(String(input))
+          return fetch(input, init)
+        },
+      }, sessionId, summary)
+      assert.equal(meta.sessionId, sessionId)
+      assert.equal(meta.createdAt, 901)
+      assert.equal(meta.formatVersion, 4)
+      assert.equal(meta.lastSeq, 5)
+      assert.equal(meta.headChainHash, summary.headChainHash)
+      assert.equal(meta.workspaceKey, workspaceKey)
+      assert.equal(meta.delegationDepth, 0)
+      assert.ok(metaRequests.some((url) => url.includes(`/v2/sessions/${sessionId}/batches?from=0&limit=1`)))
+      assert.ok(metaRequests.some((url) => url.endsWith(`/v2/blobs/${manifest.body.value.manifest.batches[0].blobSha256}`)))
+      assert.ok(metaRequests.every((url) => !url.includes(`/v2/sessions/${sessionId}/manifest`)),
+        '有摘要时不再为 header 拉整份 manifest')
 
       // 已有远端 manifest 的会话沿用远端 key：映射到本地路径后不会因为本地
       // 解析出的 key 变化而被判成分叉。

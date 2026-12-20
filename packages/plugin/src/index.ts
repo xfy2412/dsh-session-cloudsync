@@ -36,7 +36,7 @@ import {
   localAttachmentStatus,
   pullSessionTask,
   pushSessionTask,
-  readRemoteSessionMeta,
+  readRemoteSessionMetas,
   probeServer,
   readPeerDevices,
   repairSessionAttachments,
@@ -697,6 +697,8 @@ export function apply(ctx: Context, config: Config): void {
     readonly byKey: Map<string, string[]>
     readonly summaries: readonly RemoteSessionSummary[]
   } | undefined
+  /** remoteMetaCache 所属的服务地址 + token；只在这两者变化时清空。 */
+  let remoteMetaIdentity: string | undefined
   const remoteLastSeq = new Map<string, number>()
   /** 旧服务端摘要没有 parent/origin 时，从加密头补读的缓存。 */
   const remoteMetaCache = new Map<string, { readonly headChainHash: string; readonly meta: RemoteSessionMeta }>()
@@ -744,9 +746,13 @@ export function apply(ctx: Context, config: Config): void {
     if (remoteInventory !== undefined && remoteInventory.identity === identity && Date.now() - remoteInventory.at < 15_000) {
       return remoteInventory.summaries
     }
-    if (remoteInventory?.identity !== identity) {
-      remoteLastSeq.clear()
+    if (remoteMetaIdentity !== identity) {
+      remoteMetaIdentity = identity
       remoteMetaCache.clear()
+      remoteLastSeq.clear()
+    }
+    if (remoteInventory !== undefined && remoteInventory.identity !== identity) {
+      remoteLastSeq.clear()
     }
     const byKey = new Map<string, string[]>()
     const summaries: RemoteSessionSummary[] = []
@@ -784,6 +790,8 @@ export function apply(ctx: Context, config: Config): void {
             createdAt: session.createdAt,
             lastSeq: session.lastSeq,
             headChainHash: session.headChainHash,
+            ...typeof session.manifestDigest === 'string' && session.manifestDigest !== ''
+              ? { manifestDigest: session.manifestDigest } : {},
             ...workspaceKey === undefined ? {} : { workspaceKey },
             ...typeof session.safeThroughSeq === 'number' && Number.isSafeInteger(session.safeThroughSeq)
               ? { safeThroughSeq: session.safeThroughSeq } : {},
@@ -1862,22 +1870,38 @@ export function apply(ctx: Context, config: Config): void {
       let remote = await readRemoteSummaries(planFetch)
       // 兼容没有 parent/origin/depth 摘要字段的旧服务端：对无 workspaceKey、
       // 无父链信息的远端会话补读一次加密头，之后按 headChainHash 缓存。
-      remote = await Promise.all(remote.map(async (summary) => {
+      const pendingMeta = remote
+        .filter((summary) => {
+          if (summary.parentSession !== undefined || summary.origin !== undefined) return false
+          if (typeof summary.workspaceKey === 'string' && summary.workspaceKey !== '') return false
+          const cached = remoteMetaCache.get(summary.sessionId)
+          return cached === undefined || cached.headChainHash !== summary.headChainHash
+        })
+        .map((summary) => ({ sessionId: summary.sessionId, summary }))
+      if (pendingMeta.length > 0) {
+        try {
+          const batch = await readRemoteSessionMetas({ config: engineConfig, fetch: planFetch }, pendingMeta)
+          for (const item of pendingMeta) {
+            const meta = batch.metas.get(item.sessionId)
+            if (meta !== undefined) {
+              remoteMetaCache.set(item.sessionId, { headChainHash: item.summary.headChainHash, meta })
+              continue
+            }
+            const error = batch.errors.get(item.sessionId) ?? '没有元数据'
+            logger.warn(`dsh-session-cloudsync: 补读 ${item.sessionId} 的远端树元数据失败：${error}`)
+          }
+        } catch (error: unknown) {
+          logger.warn(`dsh-session-cloudsync: 批量补读远端树元数据失败：${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+      remote = remote.map((summary) => {
         if (summary.parentSession !== undefined || summary.origin !== undefined) return summary
         if (typeof summary.workspaceKey === 'string' && summary.workspaceKey !== '') return summary
         const cached = remoteMetaCache.get(summary.sessionId)
-        if (cached !== undefined && cached.headChainHash === summary.headChainHash) {
-          return { ...summary, ...cached.meta }
-        }
-        try {
-          const meta = await readRemoteSessionMeta({ config: engineConfig }, summary.sessionId)
-          remoteMetaCache.set(summary.sessionId, { headChainHash: summary.headChainHash, meta })
-          return { ...summary, ...meta }
-        } catch (error: unknown) {
-          logger.warn(`dsh-session-cloudsync: 补读 ${summary.sessionId} 的远端树元数据失败：${error instanceof Error ? error.message : String(error)}`)
-          return summary
-        }
-      }))
+        return cached !== undefined && cached.headChainHash === summary.headChainHash
+          ? { ...summary, ...cached.meta }
+          : summary
+      })
       const localSnapshots = await Promise.all(snapshots.map(async (snapshot) => {
         const sessionId = String(snapshot.header.id)
         const remoteSummary = remote.find((summary) => summary.sessionId === sessionId)
