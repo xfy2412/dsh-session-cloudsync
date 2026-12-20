@@ -69,3 +69,60 @@ test('性能采集：只保留最近 30 次 run', () => {
   assert.equal(snapshot.latest.runId, 30)
   assert.equal(snapshot.recent.at(-1).runId, 1)
 })
+
+test('性能采集：请求按端点/状态聚合，run 与进程累计分开', () => {
+  const collector = new PerfCollector()
+  collector.begin('manual')
+  collector.recordRequest({
+    source: 'sync-plan',
+    at: 1000,
+    method: 'GET',
+    route: '/v2/sessions/:id/manifest',
+    status: 200,
+    durationMs: 10,
+    responseBytes: 100,
+  })
+  collector.recordRequest({
+    source: 'sync-plan',
+    at: 2000,
+    method: 'GET',
+    route: '/v2/sessions/:id/manifest',
+    status: 200,
+    durationMs: 20,
+    responseBytes: 50,
+  })
+  collector.recordRequest({
+    source: 'engine',
+    at: 3000,
+    method: 'GET',
+    route: '/v2/sessions/:id/manifest',
+    status: 404,
+    durationMs: 5,
+  })
+  collector.finish(status())
+
+  const first = collector.snapshot()
+  assert.equal(first.latest.requests.length, 2)
+  const ok = first.latest.requests.find((item) => item.status === 200)
+  assert.equal(ok.count, 2)
+  assert.equal(ok.responseBytes, 150)
+  assert.equal(ok.durationMs, 30)
+  assert.equal(ok.maxMs, 20)
+  assert.equal(ok.source, 'sync-plan')
+  assert.equal(ok.firstAt, 1000)
+  assert.equal(ok.lastAt, 2000)
+  assert.equal(first.latest.requests.find((item) => item.status === 404).count, 1)
+  assert.equal(first.requests.length, 2)
+
+  collector.recordRequest({
+    source: 'engine',
+    at: 4000,
+    method: 'GET',
+    route: '/v2/sessions',
+    status: 200,
+    durationMs: 1,
+  })
+  const after = collector.snapshot()
+  assert.equal(after.latest.requests.length, 2, 'run 结束后不追加速度到旧 run')
+  assert.equal(after.requests.length, 3, '进程累计继续记录')
+})

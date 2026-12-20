@@ -9,6 +9,7 @@
 import { cpus } from 'node:os'
 import { monitorEventLoopDelay, performance } from 'node:perf_hooks'
 import type { SyncPerfSample, SyncPerfStart, SyncProgress, SyncStage } from './engine.ts'
+import type { RequestObservation } from './request-observer.ts'
 import type { SyncStatus } from './status.ts'
 
 /** 保留的 run 数。 */
@@ -17,6 +18,21 @@ const MAX_RUNS = 30
 /** 一类阶段的累计墙钟。 */
 export interface PerfStageTotals {
   readonly [stage: string]: number
+}
+
+/** 按方法、端点模板和状态聚合的请求观测。 */
+export interface PerfRequestSummary {
+  readonly method: string
+  readonly route: string
+  readonly status: number | 'error'
+  readonly source: string
+  readonly count: number
+  readonly requestBytes: number
+  readonly responseBytes: number
+  readonly durationMs: number
+  readonly maxMs: number
+  readonly firstAt: number
+  readonly lastAt: number
 }
 
 /** 一次同步 run 的聚合结果。 */
@@ -65,6 +81,8 @@ export interface PerfRunSummary {
     readonly uploaded: number
     readonly downloaded: number
   }
+  /** 本 run 活跃期间观测到的设备请求。 */
+  readonly requests: readonly PerfRequestSummary[]
 }
 
 /** 采样环境。 */
@@ -82,6 +100,8 @@ export interface PerfSnapshot {
   readonly active: boolean
   readonly latest: PerfRunSummary | null
   readonly recent: readonly PerfRunSummary[]
+  /** 本插件进程启动以来观测到的全部设备请求。 */
+  readonly requests: readonly PerfRequestSummary[]
   readonly environment: PerfEnvironment
 }
 
@@ -112,6 +132,8 @@ export class PerfCollector {
   private opStage: SyncPerfSample['stage'] | null = null
   private readonly stages = new Map<string, ActiveStage>()
   private readonly bytes = new Map<string, number>()
+  private requests = new Map<string, PerfRequestSummary>()
+  private readonly ambientRequests = new Map<string, PerfRequestSummary>()
   private readonly runs: PerfRunSummary[] = []
 
   constructor() {
@@ -143,6 +165,7 @@ export class PerfCollector {
     this.opStage = null
     this.stages.clear()
     this.bytes.clear()
+    this.requests = new Map()
   }
 
   /**
@@ -196,6 +219,15 @@ export class PerfCollector {
       this.opHistogram.reset()
       this.opStage = null
     }
+  }
+
+  /**
+   * 记录一次设备 API 请求；活动 run 内同时进入本轮统计，进程累计始终保留。
+   * @param sample - fetch 包装器观测到的一次请求。
+   */
+  recordRequest(sample: RequestObservation): void {
+    this.addRequest(this.ambientRequests, sample)
+    if (this.active) this.addRequest(this.requests, sample)
   }
 
   /**
@@ -253,6 +285,7 @@ export class PerfCollector {
         uploaded: this.sumBytes('push:'),
         downloaded: this.sumBytes('pull:'),
       },
+      requests: requestSummaryList(this.requests),
     }
     this.runs.unshift(summary)
     if (this.runs.length > MAX_RUNS) this.runs.length = MAX_RUNS
@@ -267,6 +300,7 @@ export class PerfCollector {
       active: this.active,
       latest: this.runs[0] ?? null,
       recent: this.runs.slice(),
+      requests: requestSummaryList(this.ambientRequests),
       environment: {
         plugin: 'dsh-session-cloudsync',
         node: process.version,
@@ -289,6 +323,43 @@ export class PerfCollector {
     }
     return total
   }
+
+  /**
+   * 聚合一条请求；用新对象替换，保持快照不可变。
+   * @param target - 本轮或进程累计表。
+   * @param sample - 请求观测。
+   */
+  private addRequest(target: Map<string, PerfRequestSummary>, sample: RequestObservation): void {
+    const key = `${sample.source}\u0000${sample.method}\u0000${sample.route}\u0000${String(sample.status)}`
+    const current = target.get(key)
+    const durationMs = roundMs(sample.durationMs)
+    if (current === undefined) {
+      target.set(key, {
+        method: sample.method,
+        route: sample.route,
+        status: sample.status,
+        source: sample.source,
+        count: 1,
+        requestBytes: sample.requestBytes ?? 0,
+        responseBytes: sample.responseBytes ?? 0,
+        durationMs,
+        maxMs: durationMs,
+        firstAt: sample.at,
+        lastAt: sample.at,
+      })
+      return
+    }
+    target.set(key, {
+      ...current,
+      count: current.count + 1,
+      requestBytes: current.requestBytes + (sample.requestBytes ?? 0),
+      responseBytes: current.responseBytes + (sample.responseBytes ?? 0),
+      durationMs: roundMs(current.durationMs + sample.durationMs),
+      maxMs: Math.max(current.maxMs, durationMs),
+      firstAt: Math.min(current.firstAt, sample.at),
+      lastAt: Math.max(current.lastAt, sample.at),
+    })
+  }
 }
 
 function currentRssMb(): number {
@@ -297,6 +368,18 @@ function currentRssMb(): number {
 
 function roundMs(value: number): number {
   return Math.round(value * 10) / 10
+}
+
+/**
+ * 把请求聚合表排序成稳定列表；顺序只影响可读性。
+ * @param target - 聚合表。
+ * @returns 排序后的列表。
+ */
+function requestSummaryList(target: ReadonlyMap<string, PerfRequestSummary>): readonly PerfRequestSummary[] {
+  return [...target.values()].sort((left, right) =>
+    left.route.localeCompare(right.route)
+    || left.method.localeCompare(right.method)
+    || String(left.status).localeCompare(String(right.status)))
 }
 
 function summarizeSessions(status?: SyncStatus): PerfRunSummary['sessions'] {

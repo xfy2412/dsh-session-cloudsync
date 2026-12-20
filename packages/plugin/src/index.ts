@@ -63,6 +63,7 @@ import { performance } from 'node:perf_hooks'
 import { createHostApi, type CreatedWorkspace, type DirectoryPickResult, type HostFetchRoute, type SyncControl, type WorkspacePathState } from './host-api.ts'
 import { createEventStreamResponse } from './event-stream.ts'
 import { PerfCollector } from './perf.ts'
+import { observeFetch } from './request-observer.ts'
 import { DevLogSink, withDevLog } from './dev-log.ts'
 import { DeviceLeaseKeeper } from './device-lease.ts'
 import { SyncScheduler } from './scheduler.ts'
@@ -419,6 +420,20 @@ export function apply(ctx: Context, config: Config): void {
     requestTimeoutMs,
     clientId,
   }
+  const perf = new PerfCollector()
+  /**
+   * 统一观测请求；仅包装 fetch，不改任何请求参数/同步行为。
+   * 来源标签只帮助把请求归因到插件路径，不会进入 HTTP 请求。
+   */
+  const trackedFetch = (source: string): typeof fetch =>
+    observeFetch(fetch, (sample) => perf.recordRequest(sample), source)
+  const observedFetch = trackedFetch('other')
+  const identityFetch = trackedFetch('identity')
+  const leaseFetch = trackedFetch('lease')
+  const engineFetch = trackedFetch('engine')
+  const syncPlanFetch = trackedFetch('sync-plan')
+  const statusPlanFetch = trackedFetch('status-plan')
+  const vaultFetch = trackedFetch('vault')
 
   /**
    * `/v2/me` 身份缓存；设备切换提示与 `/v2/me` 读取共用，10 分钟 TTL。
@@ -429,6 +444,7 @@ export function apply(ctx: Context, config: Config): void {
     token: engineConfig.token,
     deviceName,
     requestTimeoutMs,
+    fetch: identityFetch,
   }), logger)
 
   /**
@@ -495,6 +511,7 @@ export function apply(ctx: Context, config: Config): void {
       if (serverUrl.trim() === '' || engineConfig.token.trim() === '') return undefined
       return { serverUrl, token: engineConfig.token, clientId, requestTimeoutMs }
     },
+    fetch: leaseFetch,
     onChange: () => notifyChanged?.(),
     logger,
   })
@@ -568,6 +585,7 @@ export function apply(ctx: Context, config: Config): void {
     openWrite: (id: string) => ctx.sessionPersistence.open(id as SessionId, 'write'),
     config: engineConfig,
     logger,
+    fetch: engineFetch,
     ...attachmentsBridge === undefined ? {} : { attachments: attachmentsBridge },
     isTailOpen: (events: readonly { readonly seq: number }[]) =>
       interruptedTurnClosers(events as readonly SessionEvent[]).length > 0,
@@ -698,7 +716,7 @@ export function apply(ctx: Context, config: Config): void {
         stateDir: dirname(statePath),
         workspaces: [],
         ...engineConfig.requestTimeoutMs === undefined ? {} : { requestTimeoutMs: engineConfig.requestTimeoutMs },
-      })
+      }, vaultFetch)
       workspaceLabels = result.labels
       workspacePaths = result.paths
       peerDevices = result.devices
@@ -718,7 +736,7 @@ export function apply(ctx: Context, config: Config): void {
    * 这里保留无 workspaceKey 的子会话，避免远端树在 pull 时才补行。
    * @returns 全部远端摘要。
    */
-  const readRemoteSummaries = async (): Promise<readonly RemoteSessionSummary[]> => {
+  const readRemoteSummaries = async (fetchImpl: typeof fetch = observedFetch): Promise<readonly RemoteSessionSummary[]> => {
     const base = serverUrl.trim().replace(/\/+$/u, '')
     const token = engineConfig.token.trim()
     if (base === '' || token === '') return []
@@ -738,7 +756,7 @@ export function apply(ctx: Context, config: Config): void {
         const query = cursor === undefined
           ? 'limit=200'
           : `cursor=${encodeURIComponent(cursor)}&limit=200`
-        const response = await fetch(`${base}/v2/sessions?${query}`, {
+        const response = await fetchImpl(`${base}/v2/sessions?${query}`, {
           headers: { authorization: `Bearer ${token}` },
           signal: AbortSignal.timeout(engineConfig.requestTimeoutMs ?? 10_000),
         })
@@ -1310,7 +1328,7 @@ export function apply(ctx: Context, config: Config): void {
       notes: pendingNotes,
       ...process.env.DSH_VERSION === undefined ? {} : { dshVersion: process.env.DSH_VERSION },
       ...process.env.DSH_PROFILE === undefined ? {} : { dshProfile: process.env.DSH_PROFILE },
-    }, logger)
+    }, logger, vaultFetch)
     if (notesStore !== undefined && result.notesSynced !== undefined && result.notesSynced.length > 0) {
       // 先刷新 Vault 笔记缓存，再清 outbox：避免“已经不在 outbox、旧缓存里也没有”
       // 的空窗，让刚写的笔记在保存后的同一次读取里就能看到。
@@ -1451,7 +1469,6 @@ export function apply(ctx: Context, config: Config): void {
     }
     logger.warn(`dsh-session-cloudsync: 自动加入上传名单失败：${lastError instanceof Error ? lastError.message : String(lastError)}`)
   }
-  const perf = new PerfCollector()
   let taskRunner: TaskRunner | undefined
   const controller = new SyncController({
     tasks: {
@@ -1835,13 +1852,14 @@ export function apply(ctx: Context, config: Config): void {
    * @param mode - 手动/自动；只影响诊断日志的粒度。
    * @returns 规划条目、远端摘要与本地快照。
    */
-  const planRound = async (mode: 'auto' | 'manual') => {
+  const planRound = async (mode: 'auto' | 'manual', origin: 'sync' | 'status' = 'sync') => {
     refreshConfig()
       await refreshSecrets()
       await refreshBindings()
       const snapshots = await ctx.sessionPersistence.list()
       await reconcileWorkspaceAttachments(snapshots)
-      let remote = await readRemoteSummaries()
+      const planFetch = origin === 'status' ? statusPlanFetch : syncPlanFetch
+      let remote = await readRemoteSummaries(planFetch)
       // 兼容没有 parent/origin/depth 摘要字段的旧服务端：对无 workspaceKey、
       // 无父链信息的远端会话补读一次加密头，之后按 headChainHash 缓存。
       remote = await Promise.all(remote.map(async (summary) => {
@@ -1971,7 +1989,7 @@ export function apply(ctx: Context, config: Config): void {
   const planEntry = async (sessionId: string) => {
     const now = Date.now()
     if (planMemo === undefined || now - planMemo.at > SESSION_STATUS_TTL_MS) {
-      const value = planRound('auto')
+      const value = planRound('auto', 'status')
       // 规划失败不能在缓存里留一个 rejected promise，否则这 2 秒内每次查询都失败。
       value.catch(() => {
         if (planMemo?.value === value) planMemo = undefined
@@ -2092,7 +2110,7 @@ export function apply(ctx: Context, config: Config): void {
       }
     },
     async scan(mode, hooks) {
-      const { entries, remote, snapshots } = await planRound(mode)
+      const { entries, remote, snapshots } = await planRound(mode, 'sync')
       // up-to-date 不产生任务，但顺手把 receipt 的 revision 补齐，下一轮
       // 不再因为旧 receipt 没有 revision 而重新读取/拉取。
       for (const entry of entries) {

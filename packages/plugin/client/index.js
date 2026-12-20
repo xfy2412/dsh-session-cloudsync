@@ -1914,6 +1914,15 @@ window.__ModuleLoader__.load({
         ? '外层阶段：推送 ' + Math.round(phases.push || 0) + 'ms · 拉取 ' + Math.round(phases.pull || 0)
           + 'ms · 列表 ' + Math.round(phases.list || 0) + 'ms · seed ' + Math.round(phases.seed || 0) + 'ms'
         : ''
+      var latestRequestCount = latest && Array.isArray(latest.requests)
+        ? latest.requests.reduce(function (sum, item) { return sum + (Number(item.count) || 0) }, 0)
+        : 0
+      var ambientRequestCount = view.host && Array.isArray(view.host.requests)
+        ? view.host.requests.reduce(function (sum, item) { return sum + (Number(item.count) || 0) }, 0)
+        : 0
+      var requestSummary = latest
+        ? '请求 ' + latestRequestCount + ' 次 · 进程累计 ' + ambientRequestCount + ' 次（按端点明细见下方 JSON）'
+        : ''
 
       function copy() {
         var text = JSON.stringify({ host: view.host, client: client }, null, 2)
@@ -1934,7 +1943,8 @@ window.__ModuleLoader__.load({
             h('b', null, latest ? '最近一次同步' : '等待同步'),
             h('span', null, summary),
             latest ? h('span', null, blockSummary) : null,
-            latest && phaseSummary !== '' ? h('span', null, phaseSummary) : null),
+            latest && phaseSummary !== '' ? h('span', null, phaseSummary) : null,
+            latest && requestSummary !== '' ? h('span', null, requestSummary) : null),
           h('button', { className: 'dssync-mini', type: 'button', onClick: load }, '刷新')),
         h('div', { className: 'dssync-row' },
           h('div', { className: 'dssync-rowtext' },
