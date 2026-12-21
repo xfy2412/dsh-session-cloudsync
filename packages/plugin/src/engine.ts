@@ -530,6 +530,12 @@ export interface PullSessionReport {
   readonly status: 'pulled' | 'up-to-date' | 'partial' | 'local-active' | 'write-owned' | 'local-ahead' | 'tombstone' | 'unmapped' | 'excluded' | 'error'
   readonly compression?: SessionCompression
   readonly applied?: number
+  /** 本次执行实际到达的本地末事件序号（成功/追平/部分拉取时）。 */
+  readonly lastSeq?: number
+  /** 本次执行实际使用的远端末事件序号。 */
+  readonly remoteLastSeq?: number
+  /** 本次执行实际使用的远端链头哈希。 */
+  readonly headChainHash?: string
   /** 本次计划处理/已经安全可见的事件数。 */
   readonly totalEvents?: number
   /** 仍未处理的事件数（开放尾等待安全边界、local-active 等）。 */
@@ -3176,7 +3182,16 @@ export async function pullSessionTask<Session>(
           remoteBatchCount: deps.receipt.remoteBatchCount,
         }
       : undefined)
-  return checkpoint === undefined ? report : { ...report, receiptCheckpoint: checkpoint }
+  const remoteHeadChainHash = loaded.remote.headChainHash
+    ?? loaded.remote.frames.at(-1)?.chainHash
+  return {
+    ...report,
+    lastSeq: safe,
+    remoteLastSeq: loaded.remote.lastSeq,
+    ...remoteHeadChainHash === undefined ? {} : { headChainHash: remoteHeadChainHash },
+    formatVersion: loaded.remote.formatVersion,
+    ...checkpoint === undefined ? {} : { receiptCheckpoint: checkpoint },
+  }
 }
 
 /**

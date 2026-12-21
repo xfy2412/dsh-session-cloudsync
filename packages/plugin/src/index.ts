@@ -68,6 +68,7 @@ import { DevLogSink, withDevLog } from './dev-log.ts'
 import { DeviceLeaseKeeper } from './device-lease.ts'
 import { SyncScheduler } from './scheduler.ts'
 import { readPullJournal, writePlanDiagnostics, writePullJournal, STATE_VERSION, type PullJournal } from './state.ts'
+import { buildPullReceipt, buildPushReceipt } from './receipts.ts'
 import { emptyBindings, keyForPath, pathForKey, readBindings, bindWorkspace as bindWorkspaceFile, type WorkspaceBindings } from './bindings.ts'
 import { vaultKeyForConfig, readWorkspaceProfileLabels, syncVault, type PeerDeviceProfile } from './vault-sync.ts'
 import {
@@ -2331,24 +2332,23 @@ export function apply(ctx: Context, config: Config): void {
         const localLast = report.lastSeq
           ?? entry.localLastSeq
           ?? Math.max(-1, (entry.local.eventCount ?? 0) - 1)
-        receipts[entry.sessionId] = {
+        // 推送可能在本地补 end-seed marker；回执必须用补完后的实际本地快照。
+        const afterPush = await ctx.sessionPersistence.stat(entry.sessionId as SessionId)
+        const finalLocal = afterPush ?? entry.local
+        receipts[entry.sessionId] = buildPushReceipt({
           sessionId: entry.sessionId,
-          ...entry.local.revision === undefined ? {} : { localRevision: entry.local.revision },
-          ...entry.local.sizeBytes === undefined ? {} : { localSizeBytes: entry.local.sizeBytes },
-          localEventCount: entry.local.eventCount ?? Math.max(0, localLast + 1),
-          localLastSeq: localLast,
-          remoteLastSeq: localLast,
-          remoteHeadChainHash: report.headChainHash ?? '',
-          formatVersion: entry.local.header.version,
-          checkedAt: Date.now(),
-          ...report.receiptCheckpoint === undefined ? {} : {
-            receiptVersion: 2 as const,
-            verifiedThroughSeq: report.receiptCheckpoint.verifiedThroughSeq,
-            verifiedThroughBatchIndex: report.receiptCheckpoint.verifiedThroughBatchIndex,
-            remoteBatchCount: report.receiptCheckpoint.remoteBatchCount,
+          local: {
+            ...finalLocal.revision === undefined ? {} : { revision: finalLocal.revision },
+            ...finalLocal.sizeBytes === undefined ? {} : { sizeBytes: finalLocal.sizeBytes },
+            ...finalLocal.eventCount === undefined ? {} : { eventCount: finalLocal.eventCount },
           },
+          formatVersion: entry.local.header.version,
+          lastSeq: localLast,
+          ...report.headChainHash === undefined ? {} : { headChainHash: report.headChainHash },
+          checkedAt: Date.now(),
+          ...report.receiptCheckpoint === undefined ? {} : { receiptCheckpoint: report.receiptCheckpoint },
           ...report.remoteAttachmentCount === undefined ? {} : { remoteAttachmentCount: report.remoteAttachmentCount },
-        }
+        })
         return {
           state: 'done',
           totalEvents: report.totalEvents ?? task.totalEvents,
@@ -2396,28 +2396,30 @@ export function apply(ctx: Context, config: Config): void {
         return { state: 'deferred', totalEvents: report.totalEvents ?? task.totalEvents, doneEvents: 0, error: report.error ?? '等待会话写入结束' }
       }
       const safe = entry.remote?.safeThroughSeq ?? entry.remoteLastSeq ?? -1
+      const receiptLocalLast = report.lastSeq ?? safe
       // 拉取也会推进远端（别的设备可能在同一轮里推送），缓存必须失效，
       // 否则紧接着的一轮会拿旧摘要规划出方向相反的空任务。
       remoteInventory = undefined
-      if (entry.remote !== undefined) {
+      const remoteLastSeq = report.remoteLastSeq ?? entry.remote?.lastSeq ?? entry.remoteLastSeq
+      const remoteHeadChainHash = report.headChainHash ?? entry.remote?.headChainHash
+      const formatVersion = report.formatVersion ?? entry.remote?.formatVersion
+      if (receiptLocalLast !== undefined && remoteLastSeq !== undefined
+        && remoteHeadChainHash !== undefined && formatVersion !== undefined) {
         const after = await ctx.sessionPersistence.stat(entry.sessionId as SessionId)
-        receipts[entry.sessionId] = {
+        receipts[entry.sessionId] = buildPullReceipt({
           sessionId: entry.sessionId,
-          ...after?.revision === undefined ? {} : { localRevision: after.revision },
-          ...after?.sizeBytes === undefined ? {} : { localSizeBytes: after.sizeBytes },
-          localEventCount: Math.max(0, safe + 1),
-          localLastSeq: safe,
-          remoteLastSeq: entry.remote.lastSeq,
-          remoteHeadChainHash: entry.remote.headChainHash,
-          formatVersion: entry.remote.formatVersion,
-          checkedAt: Date.now(),
-          ...report.receiptCheckpoint === undefined ? {} : {
-            receiptVersion: 2 as const,
-            verifiedThroughSeq: report.receiptCheckpoint.verifiedThroughSeq,
-            verifiedThroughBatchIndex: report.receiptCheckpoint.verifiedThroughBatchIndex,
-            remoteBatchCount: report.receiptCheckpoint.remoteBatchCount,
+          local: {
+            ...after?.revision === undefined ? {} : { revision: after.revision },
+            ...after?.sizeBytes === undefined ? {} : { sizeBytes: after.sizeBytes },
+            ...after?.eventCount === undefined ? {} : { eventCount: after.eventCount },
           },
-        }
+          lastSeq: receiptLocalLast,
+          remoteLastSeq,
+          headChainHash: remoteHeadChainHash,
+          formatVersion,
+          checkedAt: Date.now(),
+          ...report.receiptCheckpoint === undefined ? {} : { receiptCheckpoint: report.receiptCheckpoint },
+        })
       }
       return {
         state: 'done',

@@ -410,6 +410,10 @@ test('V2 推送写入 workspaceKey，拉取按映射落点，未映射不 apply'
       }, sessionId, false)
       assert.ok(pullRequests.some((url) => url.endsWith('/v2/blobs/batch/read')))
       assert.equal(mapped.status, 'pulled')
+      assert.equal(mapped.lastSeq, 5)
+      assert.equal(mapped.remoteLastSeq, 5)
+      assert.match(mapped.headChainHash, /^[0-9a-f]{64}$/)
+      assert.equal(mapped.formatVersion, 4)
       assert.equal(mapped.applied, 6)
       assert.equal(mapped.totalEvents, 6)
       assert.equal(mapped.pendingEvents, 0)
@@ -1495,6 +1499,8 @@ test('推送前补 end-seed：尾不是 marker 时补一条，之后不重复', 
 
       const first = await syncOnce({ persistence: store, sessions, config, isTailOpen, openWrite })
       assert.equal(first.sessions[0].status, 'pushed', JSON.stringify(first.sessions[0]))
+      assert.equal(first.sessions[0].lastSeq, 5)
+      assert.match(first.sessions[0].headChainHash, /^[0-9a-f]{64}$/)
       const local = store.sessions.get(sessionId).events
       assert.equal(local.at(-1).type, 'session/end-seed')
       assert.equal(local.at(-1).seq, 5)

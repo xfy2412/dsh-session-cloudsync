@@ -162,6 +162,7 @@
 - [SESSION-RECOVERY-BATCH-A.md](SESSION-RECOVERY-BATCH-A.md)：恢复接受远端、仅本地继续、统一详情卡片与本地附件预检。
 - [会话恢复批次 B（历史原文）](../legacy/plans/0.2.0-STATE-REFACTOR.md)：2026-12-13 的 `SessionRelation` + `SessionExecution` 两维模型；已被“会话状态分层与重构”取代。
 - [GLOSSARY.md](../guides/GLOSSARY.md)：术语表。
+- [BUG-HISTORY.md](BUG-HISTORY.md)：难发现的同步/状态 bug 历史、根因与回归记录。
 - [OPERATIONS.md](../guides/OPERATIONS.md)：使用、排障与已知限制。
 - [USAGE-AGREEMENT.md](../guides/USAGE-AGREEMENT.md)：使用协议与风险告知。
 - [DECISIONS.md](DECISIONS.md)：关键决策记录。

@@ -37,6 +37,7 @@
 - [服务端一次性 flags 表](plans/0.1.x/SERVER-FLAGS.md)：0.1.7 预留的服务端动作标记与 0.2.0 迁移复用。
 - [会话状态重构](plans/0.2.0-STATE-REFACTOR.md)：随 plugin 0.1.9 的 plan/exec/resolution 分层、hold 与前端阶段聚合。
 - [ROADMAP](plans/ROADMAP.md)：当前阶段与后续优先级。
+- [BUG-HISTORY](plans/BUG-HISTORY.md)：疑难 bug 的现象、根因、修复提交与回归历史。
 - [DECISIONS](plans/DECISIONS.md)：已拍板的取舍记录。
 
 ## 参考
