@@ -5,7 +5,7 @@ import { createEventStreamResponse } from '../src/event-stream.ts'
 /** 造一个最小 v2 状态。 */
 function makeStatus(version, running = false) {
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     statusVersion: version,
     configured: true,
     reason: null,
@@ -126,7 +126,10 @@ test('SSE：不带 until=idle 时空闲连接保持打开', async () => {
 test('SSE：stage 变化立即发送，不受合并窗口影响', async () => {
   let current = {
     ...makeStatus(1, true),
-    sessions: [{ sessionId: 's1', phase: 'running', stage: 'reading' }],
+    sessions: [{
+      sessionId: 's1', relation: 'plan.remote-ahead', resolution: null,
+      execution: { phase: 'exec.running', stage: 'reading', direction: 'pull', totalEvents: 0, doneEvents: 0 },
+    }],
   }
   const listeners = new Set()
   const response = createEventStreamResponse(
@@ -148,7 +151,10 @@ test('SSE：stage 变化立即发送，不受合并窗口影响', async () => {
   current = {
     ...current,
     statusVersion: 2,
-    sessions: [{ sessionId: 's1', phase: 'running', stage: 'planning' }],
+    sessions: [{
+      sessionId: 's1', relation: 'plan.remote-ahead', resolution: null,
+      execution: { phase: 'exec.running', stage: 'planning', direction: 'pull', totalEvents: 0, doneEvents: 0 },
+    }],
   }
   const started = Date.now()
   for (const listener of [...listeners]) listener()

@@ -94,7 +94,7 @@ export function createEventStreamResponse(request: Request, options: EventStream
 
       const stageKeyOf = (status: SyncStatus): string =>
         status.sessions.map((session) =>
-          `${session.sessionId}:${session.phase}:${session.stage ?? ''}`).join('|')
+          `${session.sessionId}:${session.relation}:${session.execution.phase}:${session.execution.stage ?? ''}:${session.execution.outcome ?? ''}`).join('|')
 
       const sendStatus = (provided?: SyncStatus): void => {
         if (closed) return

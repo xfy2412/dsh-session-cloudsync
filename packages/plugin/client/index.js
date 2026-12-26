@@ -1178,8 +1178,8 @@ window.__ModuleLoader__.load({
       flushing: '落盘中',
       projecting: '预热标题',
       attaching: '挂载中',
-      'waiting-write': '等待官方写入',
-      'waiting-live': '等待会话关闭',
+      'waiting-write': '写入被占用',
+      'waiting-live': '会话已打开',
       'waiting-cwd': '等待 cwd 处理',
       'waiting-retry': '等待重试',
       done: '已完成',
@@ -1197,9 +1197,7 @@ window.__ModuleLoader__.load({
     }
 
     function sessionStage(session) {
-      if (session && session.stage) return session.stage
-      if (session && session.pull && session.pull.stage) return session.pull.stage
-      if (session && session.push && session.push.stage) return session.push.stage
+      if (session && session.execution && session.execution.stage) return session.execution.stage
       return undefined
     }
 
@@ -1209,7 +1207,8 @@ window.__ModuleLoader__.load({
 
     function sessionOngoing(session) {
       if (!session) return false
-      if (session.phase === 'running') return true
+      var execution = executionOfSession(session)
+      if (execution.phase === 'exec.running' || execution.phase === 'exec.holding') return true
       var stage = sessionStage(session)
       return isActiveStage(stage) || isWaitingStage(stage)
     }
@@ -1227,11 +1226,11 @@ window.__ModuleLoader__.load({
       if (status.lastError !== null) return 'bad'
       var lease = status.deviceLease
       if (lease && (lease.state === 'foreign' || lease.state === 'lost')) return 'warn'
-      if (sessions.some(function (session) { return session.phase === 'failed' || session.phase === 'blocked' })) return 'bad'
+      if (sessions.some(function (session) { return sessionPhase(session) === 'failed' || sessionPhase(session) === 'blocked' })) return 'bad'
       if (sessions.some(function (session) {
-        return session.phase === 'deferred' || session.cwdPending === true
+        return sessionPhase(session) === 'deferred' || session.cwdPending === true
       })) return 'warn'
-      if (sessions.some(function (session) { return session.decision })) return 'warn'
+      if (sessions.some(function (session) { return session.resolution === 'resolution.local-only' })) return 'warn'
       if (status.configured) return 'ok'
       return 'warn'
     }
@@ -1301,6 +1300,58 @@ window.__ModuleLoader__.load({
       return status.sessions.find(function (session) { return session && session.sessionId === sessionId }) || null
     }
 
+    function executionOfSession(session) {
+      return session && session.execution ? session.execution : {}
+    }
+
+    function relationOfSession(session) {
+      return session && session.relation ? session.relation : 'plan.in-sync'
+    }
+
+    function sessionPhase(session) {
+      if (!session) return null
+      var execution = executionOfSession(session)
+      var relation = relationOfSession(session)
+      if (relation === 'plan.history-diverged' && session.resolution === null) return 'blocked'
+      if (execution.outcome === 'exec.failed') return 'failed'
+      if (execution.phase === 'exec.running') return 'running'
+      if (execution.outcome === 'exec.succeeded' || relation === 'plan.in-sync') return 'done'
+      if (relation === 'plan.remote-ahead' || relation === 'plan.local-ahead'
+        || relation === 'plan.local-missing' || relation === 'plan.remote-missing'
+        || relation === 'plan.workspace-unmapped') return 'deferred'
+      if (relation === 'plan.remote-deleted') return 'skipped'
+      return execution.phase === 'exec.queued' || execution.phase === 'exec.holding' ? 'planned' : 'deferred'
+    }
+
+    function blockedEntryOf(session) {
+      if (!session || relationOfSession(session) !== 'plan.history-diverged'
+        || session.resolution === 'resolution.local-only') return null
+      var execution = executionOfSession(session)
+      var error = execution.error || {}
+      var lifecycle = session.lifecycle || {}
+      return {
+        sessionId: session.sessionId,
+        kind: error.kind || 'diverged',
+        message: error.message || '会话历史已分叉',
+        createdAt: lifecycle.createdAt,
+        formatVersion: lifecycle.formatVersion,
+      }
+    }
+
+    function decisionEntryOf(session) {
+      if (!session || session.resolution !== 'resolution.local-only') return null
+      var execution = executionOfSession(session)
+      var error = execution.error || {}
+      var lifecycle = session.lifecycle || {}
+      return {
+        sessionId: session.sessionId,
+        action: 'ignore',
+        message: error.message || '会话历史已分叉',
+        createdAt: lifecycle.createdAt,
+        formatVersion: lifecycle.formatVersion,
+      }
+    }
+
     /** SessionTarget 可以是字符串 id，也可以是 subagent 的 parent/child 地址。 */
     function sessionTargetId(target) {
       if (typeof target === 'string') return target === '' ? null : target
@@ -1336,17 +1387,22 @@ window.__ModuleLoader__.load({
       }
       var session = findSession(status, sessionId)
       var pending = status.pending !== null && status.pending !== undefined && status.pending.sessionId === sessionId
+      var relation = relationOfSession(session)
+      var execution = executionOfSession(session)
+      var blocked = session ? blockedEntryOf(session) : null
       return {
         pending: pending,
         tail: session ? session.tailOpen === true : false,
-        lag: session ? session.remoteAhead === true : false,
+        lag: relation === 'plan.remote-ahead',
         cwd: session ? session.cwdPending === true : false,
-        blocked: session ? session.blocked !== undefined && session.blocked !== null : false,
-        blockedReason: session && session.blocked && session.blocked.message ? session.blocked.message : '',
-        unmapped: session ? session.unmapped !== undefined : false,
+        blocked: blocked !== null,
+        blockedReason: blocked && blocked.message ? blocked.message : '',
+        unmapped: relation === 'plan.workspace-unmapped',
         live: session ? session.live === true : false,
         compression: session ? session.compression : undefined,
         task: taskOf(status, sessionId),
+        relation: relation,
+        execution: execution,
       }
     }
 
@@ -3750,27 +3806,19 @@ window.__ModuleLoader__.load({
    * @returns 诊断，或 null。
    */
   function detailConditionOf(session, task, localMissing, view) {
-    var blocked = session && session.blocked ? session.blocked : null
-    var push = session && session.push ? session.push : null
-    var pull = session && session.pull ? session.pull : null
-    var kind = blocked && blocked.kind
-      ? blocked.kind
+    var blocked = blockedEntryOf(session)
+    var execution = executionOfSession(session)
+    var error = execution.error || {}
+    var kind = error.kind
+      ? error.kind
       : task && task.kind
         ? task.kind
-        : push && push.kind
-          ? push.kind
-          : pull && pull.kind
-            ? pull.kind
-            : ''
-    var message = blocked && blocked.message
-      ? blocked.message
+        : ''
+    var message = error.message
+      ? error.message
       : task && task.error
         ? task.error
-        : push && push.error
-          ? push.error
-          : pull && pull.error
-            ? pull.error
-            : ''
+        : ''
     if (blocked !== null || (task && task.state === 'blocked')) {
       return { kind: kind === '' ? 'diverged' : kind, message: message || '会话历史已分叉' }
     }
@@ -3783,10 +3831,10 @@ window.__ModuleLoader__.load({
     if (task && task.state === 'deferred' && message !== '') {
       return { kind: kind === '' ? 'unknown' : kind, message }
     }
-    if (session && session.phase === 'failed' && message !== '') {
+    if (session && execution.outcome === 'exec.failed' && message !== '') {
       return { kind: kind === '' ? 'unknown' : kind, message }
     }
-    if (session && session.unmapped) {
+    if (session && relationOfSession(session) === 'plan.workspace-unmapped') {
       return { kind: 'unmapped', message: '远端会话的工作区尚未映射到本机' }
     }
     if (session && session.cwdPending) {
@@ -4223,8 +4271,8 @@ window.__ModuleLoader__.load({
 
     var session = findSession(state.status, target)
     var task = taskAtRender
-    var blocked = session && session.blocked ? session.blocked : null
-    var decision = session && session.decision ? session.decision : null
+    var blocked = blockedEntryOf(session)
+    var decision = decisionEntryOf(session)
     var localMissing = localAttachments && localAttachments.data && typeof localAttachments.data.localMissing === 'number'
       ? localAttachments.data.localMissing
       : null
@@ -4547,28 +4595,20 @@ window.__ModuleLoader__.load({
 
     var session = findSession(state.status, target)
     var task = taskOf(state.status, target)
-    var blocked = session && session.blocked ? session.blocked : null
-    var decision = session && session.decision ? session.decision : null
-    var push = session && session.push ? session.push : null
-    var pull = session && session.pull ? session.pull : null
+    var blocked = blockedEntryOf(session)
+    var decision = decisionEntryOf(session)
+    var execution = executionOfSession(session)
+    var executionError = execution.error || {}
     var kind = blocked && blocked.kind
       ? blocked.kind
       : task && task.kind
         ? task.kind
-        : push && push.kind
-          ? push.kind
-          : pull && pull.kind
-            ? pull.kind
-            : 'unknown'
+        : executionError.kind || 'unknown'
     var error = blocked && blocked.message
       ? blocked.message
       : task && task.error
         ? task.error
-        : push && push.error
-          ? push.error
-          : pull && pull.error
-            ? pull.error
-            : ''
+        : executionError.message || ''
     var live = (session && session.live === true) || (view && view.live === true)
     var localLast = view && view.localLastSeq !== null && view.localLastSeq !== undefined
       ? view.localLastSeq
@@ -4589,7 +4629,8 @@ window.__ModuleLoader__.load({
       : task && task.formatVersion
         ? task.formatVersion
         : undefined
-    var isDiverged = kind === 'diverged' || (task && task.state === 'blocked')
+    var isDiverged = (session && relationOfSession(session) === 'plan.history-diverged'
+      && session.resolution === null) || kind === 'diverged' || (task && task.state === 'blocked')
     var isLocalOnly = decision !== null && decision !== undefined
     var title = isDiverged ? '会话历史分叉' : isLocalOnly ? '会话仅本地同步' : '会话同步详情'
     var sessionTitle = ''
@@ -5191,17 +5232,17 @@ window.__ModuleLoader__.load({
         : 0
       var done = useTasks
         ? Math.max(0, total - taskList.length) + taskDone
-        : sessions.filter(function (session) { return session.phase === 'done' }).length
-      var planned = useTasks ? 0 : sessions.filter(function (session) { return session.phase === 'planned' }).length
+        : sessions.filter(function (session) { return sessionPhase(session) === 'done' }).length
+      var planned = useTasks ? 0 : sessions.filter(function (session) { return sessionPhase(session) === 'planned' }).length
       var deferred = useTasks
         ? taskList.filter(function (task) { return task.state === 'deferred' }).length
-        : sessions.filter(function (session) { return session.phase === 'deferred' }).length
+        : sessions.filter(function (session) { return sessionPhase(session) === 'deferred' }).length
       var blockedCount = useTasks
         ? taskList.filter(function (task) { return task.state === 'blocked' }).length
-        : sessions.filter(function (session) { return session.phase === 'blocked' }).length
+        : sessions.filter(function (session) { return sessionPhase(session) === 'blocked' }).length
       var failed = useTasks
         ? taskList.some(function (task) { return task.state === 'failed' })
-        : sessions.some(function (session) { return session.phase === 'failed' })
+        : sessions.some(function (session) { return sessionPhase(session) === 'failed' })
       var running = status && status.running
       var activeStage = sessions.map(sessionStage).find(isActiveStage)
       var waitingStage = sessions.map(sessionStage).find(isWaitingStage)
@@ -5248,16 +5289,15 @@ window.__ModuleLoader__.load({
       }
       var dot = statusDot(status)
       function lanePercent(session, direction) {
-        if (session.phase === 'done' || session.phase === 'skipped') return 100
+        if (sessionPhase(session) === 'done' || sessionPhase(session) === 'skipped') return 100
         if (direction === undefined || direction === null) return 0
-        var terminal = direction.status === 'pushed' || direction.status === 'pulled'
-          || direction.status === 'up-to-date' || direction.status === 'skipped'
-        var pct = terminal || direction.phase === 'done'
+        var terminal = direction.outcome === 'exec.succeeded' || direction.outcome === 'exec.partial'
+        var pct = terminal || direction.phase === 'exec.finished'
           ? 100
           : direction.totalEvents > 0
             ? Math.max(0, Math.min(100, Math.round(direction.doneEvents / direction.totalEvents * 100)))
             : 0
-        var key = session.sessionId + ':' + direction.direction
+        var key = session.sessionId + ':' + (direction.direction || '')
         var previous = laneHighRef.current[key] || 0
         pct = Math.max(previous, pct)
         laneHighRef.current[key] = pct
@@ -5286,11 +5326,13 @@ window.__ModuleLoader__.load({
             }))
         })
         : sessions.map(function (session) {
-          var bad = session.phase === 'failed' || session.phase === 'blocked'
-          var active = session.phase === 'running'
-          var terminal = session.phase === 'done' || session.phase === 'skipped'
-          var push = lanePercent(session, session.push)
-          var pull = lanePercent(session, session.pull)
+          var execution = executionOfSession(session)
+          var bad = sessionPhase(session) === 'failed' || sessionPhase(session) === 'blocked'
+          var active = sessionPhase(session) === 'running'
+          var terminal = sessionPhase(session) === 'done' || sessionPhase(session) === 'skipped'
+          var pct = lanePercent(session, execution)
+          var push = execution.direction === 'push' ? pct : (terminal ? 100 : 0)
+          var pull = execution.direction === 'pull' ? pct : (terminal ? 100 : 0)
           var pushDone = push >= 100
           var className = 'dssync-seg'
             + (bad ? ' bad' : terminal ? ' done' : active ? ' run' : '')
@@ -5531,44 +5573,47 @@ window.__ModuleLoader__.load({
       }
 
       var rows = sessions.map(function (session) {
-        var blockedEntry = session.blocked || null
-        var decisionEntry = session.decision || null
+        var blockedEntry = blockedEntryOf(session)
+        var decisionEntry = decisionEntryOf(session)
         var isBlocked = blockedEntry !== null
         var isResolved = decisionEntry !== null
         var decisionTag = isResolved ? '仅本地' : ''
+        var relation = relationOfSession(session)
+        var execution = executionOfSession(session)
+        var executionError = execution.error || {}
         var stage = sessionStage(session)
-        var waitingStage = isWaitingStage(stage)
+        var waitingStage = isWaitingStage(stage) || execution.outcome === 'exec.write-owned'
         var stageText = stage === 'done' || stage === 'failed' ? '' : stageLabel(stage)
         var tag = isBlocked ? '分叉'
           : isResolved ? decisionTag
-            : session.phase === 'failed' ? '失败'
-              : session.phase === 'blocked' ? '分叉'
-                : waitingStage ? (stageText || '等待')
-                  : session.push && session.push.status === 'local-ahead' ? '本地领先'
-                    : session.push && session.push.status === 'remote-ahead' ? '远端领先'
-                      : session.pull && session.pull.status === 'remote-ahead' ? '远端领先'
-                        : session.phase === 'planned'
-                          ? (session.pull && session.pull.status === 'planned' ? '待拉取'
-                            : session.push && session.push.status === 'planned' ? '待上传' : '待开始')
-                          : stageText !== '' && session.phase !== 'done' && session.phase !== 'skipped' ? stageText
-                            : session.phase === 'skipped' ? '未选上传'
-                              : session.phase === 'done' ? '已同步'
-                                : session.phase === 'running' ? '同步中'
-                                  : session.phase === 'deferred'
-                                    ? (session.live ? '已加载'
-                                      : session.remoteAhead ? '远端领先'
-                                        : session.unmapped ? '待映射'
-                                          : session.cwdPending ? 'cwd 外' : '等待')
-                                    : '等待'
+            : execution.outcome === 'exec.failed' ? '失败'
+              : execution.outcome === 'exec.write-owned' ? '会话已被 DSH 打开'
+                : execution.outcome === 'exec.partial' ? '尾部待继续'
+                  : execution.outcome === 'exec.blocked' ? '被阻塞'
+                    : execution.phase === 'exec.running' && stageText !== '' ? stageText
+                      : relation === 'plan.local-ahead' ? '本地领先'
+                        : relation === 'plan.remote-ahead' ? '远端领先'
+                          : relation === 'plan.local-missing' ? '待拉取'
+                            : relation === 'plan.remote-missing' ? '待上传'
+                              : relation === 'plan.workspace-unmapped' ? '待映射'
+                                : relation === 'plan.remote-deleted' ? '远端已删除'
+                                  : relation === 'plan.in-sync' ? '已同步'
+                                    : execution.phase === 'exec.queued' || execution.phase === 'exec.holding'
+                                      ? (stageText || '待开始')
+                                      : waitingStage ? (stageText || '等待')
+                                        : session.live ? '已加载'
+                                          : session.cwdPending ? 'cwd 外' : '等待'
         var counts = []
-        var liveRunning = session.phase === 'running'
-        if (session.push && session.push.totalEvents > 0 && (liveRunning || session.push.doneEvents > 0)) {
-          counts.push('↑ ' + session.push.doneEvents + '/' + session.push.totalEvents)
+        var liveRunning = execution.phase === 'exec.running'
+        if (execution.direction === 'push' && execution.totalEvents > 0
+          && (liveRunning || execution.doneEvents > 0)) {
+          counts.push('↑ ' + execution.doneEvents + '/' + execution.totalEvents)
         } else if (session.pending && session.pending.upload > 0) {
           counts.push('↑ ' + session.pending.upload)
         }
-        if (session.pull && session.pull.totalEvents > 0 && (liveRunning || session.pull.doneEvents > 0)) {
-          var pullText = '↓ ' + session.pull.doneEvents + '/' + session.pull.totalEvents
+        if (execution.direction === 'pull' && execution.totalEvents > 0
+          && (liveRunning || execution.doneEvents > 0)) {
+          var pullText = '↓ ' + execution.doneEvents + '/' + execution.totalEvents
           if (!liveRunning && session.pending && session.pending.download > 0) {
             pullText += '（待 ' + session.pending.download + '）'
           }
@@ -5580,10 +5625,11 @@ window.__ModuleLoader__.load({
         else if (session.compression === 'mixed') counts.push('zstd 混合')
         var attention = tag === '远端领先' || tag === '已加载' || tag === '待映射' || tag === 'cwd 外'
         var queued = tag === '本地领先' || tag === '远端领先' || tag === '待拉取' || tag === '待上传'
-        var stateClass = isBlocked || session.phase === 'failed' ? 'bad'
-          : session.phase === 'done' || session.phase === 'skipped' ? 'ok'
+        var stateClass = isBlocked || execution.outcome === 'exec.failed' ? 'bad'
+          : relation === 'plan.in-sync' || relation === 'plan.remote-deleted' || isResolved ? 'ok'
             : waitingStage || queued ? 'waiting'
-              : session.phase === 'running' || attention || isResolved ? 'run' : ''
+              : execution.phase === 'exec.running' || execution.phase === 'exec.queued'
+                || execution.phase === 'exec.holding' || attention ? 'run' : ''
         return h('div', {
           className: 'dssync-rowline' + (focusSessionId === session.sessionId ? ' focus' : ''),
           key: session.sessionId,
@@ -5597,7 +5643,7 @@ window.__ModuleLoader__.load({
           isBlocked ? blockedActions(session.sessionId, blockedEntry) : null,
           isResolved ? h('span', { className: 'dssync-warn', title: decisionEntry.message }, decisionTag) : null,
           isResolved ? decisionActions(session.sessionId, decisionEntry) : null,
-          !isBlocked && !isResolved && session.phase === 'failed'
+          !isBlocked && !isResolved && execution.outcome === 'exec.failed'
             ? h('button', {
               className: 'dssync-mini', type: 'button', key: session.sessionId + ':detail',
               onClick: function (event) { event.stopPropagation(); model.openDetail(session.sessionId, 'diagnosis') },
@@ -6979,9 +7025,9 @@ window.__ModuleLoader__.load({
         if (!status || !status.run || status.run.state !== 'finished') return
         var sessions = Array.isArray(status.sessions) ? status.sessions : []
         var key = sessions.map(function (session) {
-          var pull = session.pull || {}
-          var push = session.push || {}
-          return [session.sessionId, session.phase, pull.status || '', pull.applied || '', push.status || ''].join(':')
+          var execution = executionOfSession(session)
+          return [session.sessionId, relationOfSession(session), execution.phase || '',
+            execution.outcome || '', execution.stage || '', execution.applied || ''].join(':')
         }).join('|')
         if (status.run.id !== lastFinishedRunId || key !== lastSessionRefreshKey) {
           lastFinishedRunId = status.run.id

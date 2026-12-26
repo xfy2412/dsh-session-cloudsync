@@ -17,7 +17,7 @@ const React = {
 
 test('客户端 openSession guard：拦冷危险会话、放行 live/安全/未知目标，dispose 还原', async () => {
   const status = {
-    schemaVersion: 2,
+    schemaVersion: 3,
     statusVersion: 1,
     configured: true,
     reason: null,
@@ -34,18 +34,24 @@ test('客户端 openSession guard：拦冷危险会话、放行 live/安全/未�
     revision: 0,
     sessions: [
       {
-        sessionId: 'cold-danger', phase: 'deferred', live: false, tailOpen: false,
-        remoteAhead: true, cwdPending: false, pending: { upload: 0, download: 3 },
+        sessionId: 'cold-danger', relation: 'plan.remote-ahead',
+        execution: { phase: 'exec.queued', outcome: 'exec.blocked', direction: 'pull', totalEvents: 0, doneEvents: 0 },
+        resolution: null, live: false, tailOpen: false,
+        cwdPending: false, pending: { upload: 0, download: 3 },
         totalEvents: 0, doneEvents: 0, updatedAt: 2,
       },
       {
-        sessionId: 'cold-safe', phase: 'done', live: false, tailOpen: false,
-        remoteAhead: false, cwdPending: false, pending: { upload: 0, download: 0 },
+        sessionId: 'cold-safe', relation: 'plan.in-sync',
+        execution: { phase: 'exec.finished', outcome: 'exec.succeeded', totalEvents: 0, doneEvents: 0 },
+        resolution: null, live: false, tailOpen: false,
+        cwdPending: false, pending: { upload: 0, download: 0 },
         totalEvents: 0, doneEvents: 0, updatedAt: 2,
       },
       {
-        sessionId: 'live-danger', phase: 'deferred', live: true, tailOpen: false,
-        remoteAhead: true, cwdPending: false, pending: { upload: 0, download: 3 },
+        sessionId: 'live-danger', relation: 'plan.remote-ahead',
+        execution: { phase: 'exec.running', direction: 'pull', totalEvents: 0, doneEvents: 0 },
+        resolution: null, live: true, tailOpen: false,
+        cwdPending: false, pending: { upload: 0, download: 3 },
         totalEvents: 0, doneEvents: 0, updatedAt: 2,
       },
     ],

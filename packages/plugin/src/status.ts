@@ -8,65 +8,51 @@
  */
 import type { PendingApply, SessionCompression, SyncErrorKind, SyncStage } from './engine.ts'
 
-/** 一个方向的稳定阶段。 */
-export type SyncDirectionPhase =
-  | 'planned'
-  | 'transferring'
-  | 'committing'
-  | 'applying'
-  | 'done'
-  | 'up-to-date'
-  | 'deferred'
-  | 'skipped'
-  | 'failed'
+/** 计划阶段的会话关系；命名带 plan. 层前缀，避免和执行结果混用。 */
+export type PlanRelation =
+  | 'plan.in-sync'
+  | 'plan.local-ahead'
+  | 'plan.remote-ahead'
+  | 'plan.local-missing'
+  | 'plan.remote-missing'
+  | 'plan.history-diverged'
+  | 'plan.workspace-unmapped'
+  | 'plan.remote-deleted'
 
-/** 一个会话在最近一轮同步中的一个方向。 */
-export interface SyncDirectionStatus {
-  /** 会话 id。 */
-  readonly sessionId: string
-  /** 这个结果来自推送还是拉取。 */
-  readonly direction: 'push' | 'pull'
-  /** 稳定阶段。 */
-  readonly phase: SyncDirectionPhase
-  /** 当前细分阶段（若有）。 */
+/** 执行阶段。 */
+export type ExecutionPhase =
+  | 'exec.idle'
+  | 'exec.queued'
+  | 'exec.holding'
+  | 'exec.running'
+  | 'exec.finished'
+
+/** 执行结果。 */
+export type ExecutionOutcome =
+  | 'exec.succeeded'
+  | 'exec.partial'
+  | 'exec.write-owned'
+  | 'exec.blocked'
+  | 'exec.failed'
+
+/** 用户决定层。 */
+export type SessionResolution = 'resolution.accept-remote' | 'resolution.local-only'
+
+/** 单会话执行视图：阶段、结果、当前细分阶段和错误。 */
+export interface SyncExecutionStatus {
+  readonly phase: ExecutionPhase
+  readonly outcome?: ExecutionOutcome
+  readonly direction?: 'push' | 'pull'
   readonly stage?: SyncStage
-  /** 引擎原始状态，保留给诊断和精确标签。 */
-  readonly status: string
-  /** 本方向计划处理的事件数。 */
   readonly totalEvents: number
-  /** 本方向已完成的事件数。 */
   readonly doneEvents: number
-  /** 尚未完成/等待其他方向的事件数（例如 push 看到 remote-ahead）。 */
+  readonly progress?: number
   readonly pendingEvents?: number
-  /** 推送的批次数。 */
   readonly batches?: number
-  /** 拉取应用的事件数。 */
   readonly applied?: number
-  /** 推送的密文字节数。 */
   readonly bytes?: number
-  /** 会话封帧的压缩状态。 */
-  readonly compression?: SessionCompression
-  /** 本地尾巴是否有未闭合的 turn。 */
-  readonly tailOpen?: boolean
-  /** 最后 cwd 是否在工作区外；只做本地警告，不影响哈希/同步身份。 */
-  readonly cwdNonPortable?: boolean
-  /** 远端 manifest 的 workspaceKey（若有）。 */
-  readonly workspaceKey?: string
-  /** 失败分类。 */
-  readonly kind?: SyncErrorKind
-  /** 失败说明。 */
-  readonly error?: string
+  readonly error?: { readonly kind: SyncErrorKind; readonly message: string }
 }
-
-/** 一个会话的聚合阶段。 */
-export type SyncSessionPhase =
-  | 'planned'
-  | 'running'
-  | 'done'
-  | 'deferred'
-  | 'blocked'
-  | 'failed'
-  | 'skipped'
 
 /**
  * 单会话同步状态：只读规划得出的方向与差值，供会话状态条使用。
@@ -106,14 +92,19 @@ export interface SessionSyncView {
 /** 一个会话在所有方向上的聚合状态。 */
 export interface SyncSessionStatus {  /** 会话 id。 */
   readonly sessionId: string
-  /** 聚合阶段。 */
-  readonly phase: SyncSessionPhase
-  /** 当前优先展示的细分阶段。 */
-  readonly stage?: SyncStage
-  /** 推送方向。 */
-  readonly push?: SyncDirectionStatus
-  /** 拉取方向。 */
-  readonly pull?: SyncDirectionStatus
+  /** 计划阶段关系；独立于执行结果。 */
+  readonly relation: PlanRelation
+  /** 执行阶段/结果；hold 失败不改变 relation。 */
+  readonly execution: SyncExecutionStatus
+  /** 用户对分叉的解决决定；未决定为 null。 */
+  readonly resolution: SessionResolution | null
+  /** 会话生命周期；分叉决定/阻塞按它绑定。 */
+  readonly lifecycle?: { readonly createdAt: number; readonly formatVersion: number }
+  /** 规划证据；未知时省略。 */
+  readonly localLastSeq?: number
+  readonly remoteLastSeq?: number
+  readonly headChainHash?: string
+  readonly formatVersion?: number
   /** 尚未完成的事件数。 */
   readonly pending: { readonly upload: number; readonly download: number }
   /** 两个方向计划处理的事件总数。 */
@@ -124,18 +115,10 @@ export interface SyncSessionStatus {  /** 会话 id。 */
   readonly live: boolean
   /** 本地尾巴是否开放。 */
   readonly tailOpen: boolean
-  /** 推送是否看到远端领先。 */
-  readonly remoteAhead: boolean
   /** 会话封帧的压缩状态。 */
   readonly compression?: SessionCompression
   /** 是否等待 cwd 决策。 */
   readonly cwdPending: boolean
-  /** 未映射的远端工作区。 */
-  readonly unmapped?: { readonly workspaceKey: string; readonly label?: string }
-  /** 分叉阻塞。 */
-  readonly blocked?: BlockedSessionView
-  /** 用户对分叉的决定。 */
-  readonly decision?: BlockedDecisionView
   /** 最后更新时间。 */
   readonly updatedAt: number
 }
@@ -166,6 +149,14 @@ export interface SyncTaskView {
   readonly stage?: SyncStage
   /** 为什么需要这一方向。 */
   readonly reason: 'local-ahead' | 'remote-ahead' | 'local-missing' | 'remote-missing' | 'checking' | 'blocked'
+  /** 计划阶段关系（新状态模型）；旧 reason 只供任务内部/兼容诊断使用。 */
+  readonly relation?: PlanRelation
+  /** 执行结果（任务结束后写入）。 */
+  readonly outcome?: ExecutionOutcome
+  /** 规划证据。 */
+  readonly localLastSeq?: number
+  readonly remoteLastSeq?: number
+  readonly headChainHash?: string
   /** 计划处理的事件数。 */
   readonly totalEvents: number
   /** 已完成的事件数。 */
@@ -280,8 +271,8 @@ export interface DeviceLeaseView {
 
 /** 客户端轮询的完整同步状态。 */
 export interface SyncStatus {
-  /** 状态 schema 版本；当前为 2。 */
-  readonly schemaVersion: 2
+  /** 状态 schema 版本；当前为 3。 */
+  readonly schemaVersion: 3
   /** 单调整数；客户端只接受更大的值。 */
   readonly statusVersion: number
   /** serverUrl / token / passphrase 是否齐全。 */

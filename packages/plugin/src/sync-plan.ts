@@ -7,6 +7,7 @@
  * @module dsh-session-cloudsync/sync-plan
  */
 import { buildSessionTree, type ClosureHeader, type ClosureSnapshot } from './closure.ts'
+import type { PlanRelation } from './status.ts'
 
 /** 规划需要的本地快照：除闭包头外还需要格式代际与文件修订。 */
 export interface LocalPlanSnapshot extends ClosureSnapshot {
@@ -83,6 +84,8 @@ export interface SyncPlanEntry {
   readonly isSubagent: boolean
   readonly action: SyncAction
   readonly reason: 'local-ahead' | 'remote-ahead' | 'local-missing' | 'remote-missing' | 'up-to-date' | 'blocked'
+  /** 计划阶段关系；新状态快照直接发布这个值。 */
+  readonly relation: PlanRelation
   readonly localLastSeq?: number
   readonly remoteLastSeq?: number
   readonly remoteHeadChainHash?: string
@@ -235,6 +238,7 @@ export function planSync(input: SyncPlanInput): SyncPlan {
         isSubagent: meta.isSubagent,
         action: 'push',
         reason: 'remote-missing',
+        relation: 'plan.remote-missing',
         localLastSeq,
         local: snapshot,
       })
@@ -248,6 +252,7 @@ export function planSync(input: SyncPlanInput): SyncPlan {
         isSubagent: meta.isSubagent,
         action: 'none',
         reason: 'blocked',
+        relation: 'plan.remote-deleted',
         localLastSeq,
         remoteLastSeq: remote.lastSeq,
         remoteHeadChainHash: remote.headChainHash,
@@ -265,6 +270,7 @@ export function planSync(input: SyncPlanInput): SyncPlan {
         isSubagent: meta.isSubagent,
         action: 'none',
         reason: 'blocked',
+        relation: 'plan.history-diverged',
         localLastSeq,
         remoteLastSeq: remote.lastSeq,
         remoteHeadChainHash: remote.headChainHash,
@@ -316,6 +322,11 @@ export function planSync(input: SyncPlanInput): SyncPlan {
       isSubagent: meta.isSubagent,
       action,
       reason,
+      relation: action === 'push'
+        ? 'plan.local-ahead'
+        : action === 'pull'
+          ? 'plan.remote-ahead'
+          : 'plan.in-sync',
       localLastSeq: localLast,
       remoteLastSeq: remote.lastSeq,
       remoteHeadChainHash: remote.headChainHash,
@@ -363,6 +374,7 @@ export function planSync(input: SyncPlanInput): SyncPlan {
       isSubagent: remote.origin === 'subagent',
       action: 'pull',
       reason: 'local-missing',
+      relation: 'plan.local-missing',
       remoteLastSeq: remote.lastSeq,
       remoteHeadChainHash: remote.headChainHash,
       remote,

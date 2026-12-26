@@ -14,7 +14,7 @@ import z from '@deepseek-ai/schemastery'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { accessSync, chmodSync, constants as fsConstants, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, parse } from 'node:path'
-import { SyncController, type SyncRunResult, type TaskRunner } from './controller.ts'
+import { SyncController, type HoldFailure, type SyncRunResult, type TaskRunner } from './controller.ts'
 import { buildSessionTree, pathKeyOf } from './closure.ts'
 import { planSync, withoutLocalOnly, type LocalPlanSnapshot, type RemoteSessionSummary, type SyncPlanEntry, type SyncReceipt } from './sync-plan.ts'
 import { prepareReplaceScript } from './replace.ts'
@@ -33,6 +33,7 @@ import { registerToolchainTool, type ToolchainToolService } from './toolchain-to
 import { deviceChangeMessage, prependDeviceChange, shouldInjectDeviceNotice, type SessionEventLike } from './device-notice.ts'
 import {
   correctCwd as correctSessionCwd,
+  isSessionAlreadyOwned,
   localAttachmentStatus,
   pullSessionTask,
   pushSessionTask,
@@ -1503,6 +1504,9 @@ export function apply(ctx: Context, config: Config): void {
     tasks: {
       scan: (mode, hooks) => taskRunner!.scan(mode, hooks),
       execute: (task, update) => taskRunner!.execute(task, update),
+      hold: (tasks) => taskRunner!.hold?.(tasks) ?? Promise.resolve([]),
+      releaseHold: (sessionId) => taskRunner!.releaseHold?.(sessionId) ?? Promise.resolve(),
+      releaseHolds: () => taskRunner!.releaseHolds?.() ?? Promise.resolve(),
     },
     persist: persistState,
     configuration,
@@ -1844,6 +1848,7 @@ export function apply(ctx: Context, config: Config): void {
       depth: entry.depth,
       direction,
       state,
+      relation: entry.relation,
       reason: state === 'checking'
         ? 'checking'
         : entry.reason === 'blocked'
@@ -1854,6 +1859,9 @@ export function apply(ctx: Context, config: Config): void {
       totalEvents,
       doneEvents: 0,
       progress: 0,
+      ...entry.localLastSeq === undefined ? {} : { localLastSeq: entry.localLastSeq },
+      ...entry.remoteLastSeq === undefined ? {} : { remoteLastSeq: entry.remoteLastSeq },
+      ...entry.remote?.headChainHash === undefined ? {} : { headChainHash: entry.remote.headChainHash },
       ...state === 'blocked' ? { error: entry.error ?? '会话被阻塞' } : {},
       ...(createdAt === undefined ? {} : { createdAt }),
       ...(formatVersion === undefined ? {} : { formatVersion }),
@@ -2126,25 +2134,37 @@ export function apply(ctx: Context, config: Config): void {
     /**
      * 传输前把"要拉取"的本地会话写句柄全部占住。
      *
-     * 前端在页面加载后会恢复上次会话（占写句柄），导致拉取只能等它关闭；
-     * 提前占住可以让 resume 直接失败，把拉取窗口保住。已 live/本地不存在的
-     * 会话跳过；任何失败只记日志，不影响本轮。
+     * 不再通过 ctx.sessions.get 猜测是否被打开：所有已有本地文件的 pull 会话
+     * 都直接尝试 open('write')。失败必须显式返回，不能静默吞掉。
      * @param tasks - 本轮任务表。
      */
     async hold(tasks) {
+      const failures: HoldFailure[] = []
       for (const task of tasks) {
         if (task.direction !== 'pull' || task.state === 'blocked') continue
         const id = task.sessionId
         if (pullHolds.has(id)) continue
-        if (ctx.sessions.get(id as SessionId) !== undefined) continue
         const snapshot = await ctx.sessionPersistence.stat(id as SessionId)
+        // local-missing 没有本地文件可占；官方同样无法打开它。
         if (snapshot === undefined) continue
         try {
           pullHolds.set(id, await ctx.sessionPersistence.open(id as SessionId, 'write'))
         } catch (error: unknown) {
-          // 已被别的 writer 占住：交给拉取自己的 deferral。
+          failures.push({
+            sessionId: id,
+            message: error instanceof Error ? error.message : String(error),
+            outcome: isSessionAlreadyOwned(error) ? 'exec.write-owned' : 'exec.failed',
+          })
         }
       }
+      return failures
+    },
+    /** 一个 pull 任务结束时立即释放该会话；已被引擎接走的句柄不在 map 中。 */
+    async releaseHold(sessionId) {
+      const handle = pullHolds.get(sessionId)
+      if (handle === undefined) return
+      pullHolds.delete(sessionId)
+      try { await handle.close() } catch { /* 关闭失败不影响结果 */ }
     },
     /** 释放所有预占句柄。 */
     async releaseHolds() {
@@ -2307,16 +2327,25 @@ export function apply(ctx: Context, config: Config): void {
             ...((report.formatVersion ?? entry.local?.header.version) === undefined
               ? {}
               : { formatVersion: report.formatVersion ?? entry.local?.header.version }),
+            outcome: report.kind === 'diverged' ? 'exec.blocked' : 'exec.failed',
+            ...report.kind === 'diverged' ? { relation: 'plan.history-diverged' } : {},
           }
         }
         if (report.status === 'remote-ahead') {
           // 远端在这一轮里已经前进；缓存必须失效，否则紧接着的一轮会拿旧摘要
           // 把本机算成领先，把整批会话误报成“待上传”。
           remoteInventory = undefined
-          return { state: 'deferred', totalEvents: task.totalEvents, doneEvents: task.doneEvents, error: '远端已领先，等待下一轮拉取' }
+          return {
+            state: 'deferred', totalEvents: task.totalEvents, doneEvents: task.doneEvents,
+            error: '远端已领先，等待下一轮拉取',
+            outcome: 'exec.blocked', relation: 'plan.remote-ahead',
+          }
         }
         if (report.status === 'skipped') {
-          return { state: 'deferred', totalEvents: task.totalEvents, doneEvents: task.doneEvents, error: report.error ?? '会话本轮跳过' }
+          return {
+            state: 'deferred', totalEvents: task.totalEvents, doneEvents: task.doneEvents,
+            error: report.error ?? '会话本轮跳过', outcome: 'exec.blocked',
+          }
         }
         if (report.status === 'up-to-date') {
           // 规划说“本地领先”，执行时却已是最新：几乎只可能是规划用的远端摘要
@@ -2354,6 +2383,8 @@ export function apply(ctx: Context, config: Config): void {
           totalEvents: report.totalEvents ?? task.totalEvents,
           doneEvents: report.doneEvents ?? report.totalEvents ?? task.totalEvents,
           ...report.bytes === undefined ? {} : { totalBytes: report.bytes, doneBytes: report.bytes },
+          outcome: 'exec.succeeded',
+          relation: 'plan.in-sync',
         }
       }
       if (warmBackfill.has(entry.sessionId) && entry.action === 'none') {
@@ -2370,7 +2401,7 @@ export function apply(ctx: Context, config: Config): void {
           warmStalled.add(entry.sessionId)
           logger.warn(`dsh-session-cloudsync: 会话 ${entry.sessionId} 补热后缓存水位仍未追平，本进程内不再重试`)
         }
-        return { state: 'done', totalEvents: 0, doneEvents: 0 }
+        return { state: 'done', totalEvents: 0, doneEvents: 0, outcome: 'exec.succeeded', relation: 'plan.in-sync' }
       }
       const report = await withPullLock(() =>
         pullSessionTask({
@@ -2387,13 +2418,29 @@ export function apply(ctx: Context, config: Config): void {
           ...(report.kind === undefined ? {} : { kind: report.kind }),
           ...(report.createdAt === undefined ? {} : { createdAt: report.createdAt }),
           ...(report.formatVersion === undefined ? {} : { formatVersion: report.formatVersion }),
+          outcome: report.kind === 'diverged' ? 'exec.blocked' : 'exec.failed',
+          ...report.kind === 'diverged' ? { relation: 'plan.history-diverged' } : {},
         }
       }
       if (report.status === 'unmapped' || report.status === 'excluded') {
-        return { state: 'deferred', totalEvents: task.totalEvents, doneEvents: task.doneEvents, error: report.error ?? '会话未映射' }
+        return {
+          state: 'deferred', totalEvents: task.totalEvents, doneEvents: task.doneEvents,
+          error: report.error ?? '会话未映射', outcome: 'exec.blocked',
+          ...report.status === 'unmapped' ? { relation: 'plan.workspace-unmapped' } : {},
+        }
       }
       if (report.status === 'local-active' || report.status === 'write-owned' || report.status === 'local-ahead') {
-        return { state: 'deferred', totalEvents: report.totalEvents ?? task.totalEvents, doneEvents: 0, error: report.error ?? '等待会话写入结束' }
+        return {
+          state: 'deferred',
+          totalEvents: report.totalEvents ?? task.totalEvents,
+          doneEvents: 0,
+          error: report.error ?? (report.status === 'write-owned'
+            ? '会话已被 DSH 打开，无法占用写句柄'
+            : report.status === 'local-ahead' ? '本地已领先远端，等待下一轮推送' : '会话正在运行，暂不能拉取'),
+          outcome: report.status === 'write-owned' ? 'exec.write-owned' : 'exec.blocked',
+          ...report.status === 'write-owned' ? { kind: 'write-owned' } : {},
+          ...report.status === 'local-ahead' ? { relation: 'plan.local-ahead' } : {},
+        }
       }
       const safe = entry.remote?.safeThroughSeq ?? entry.remoteLastSeq ?? -1
       const receiptLocalLast = report.lastSeq ?? safe
@@ -2425,6 +2472,12 @@ export function apply(ctx: Context, config: Config): void {
         state: 'done',
         totalEvents: report.totalEvents ?? task.totalEvents,
         doneEvents: report.applied ?? report.totalEvents ?? task.totalEvents,
+        outcome: report.status === 'partial'
+          ? 'exec.partial'
+          : report.status === 'tombstone' ? 'exec.blocked' : 'exec.succeeded',
+        ...report.status === 'partial'
+          ? {}
+          : { relation: report.status === 'tombstone' ? 'plan.remote-deleted' : 'plan.in-sync' },
       }
     },
   }

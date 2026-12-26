@@ -386,9 +386,9 @@ function summarizeSessions(status?: SyncStatus): PerfRunSummary['sessions'] {
   const sessions = status?.sessions ?? []
   return {
     total: sessions.length,
-    push: sessions.filter((session) => session.push !== undefined).length,
-    pull: sessions.filter((session) => session.pull !== undefined).length,
-    skipped: sessions.filter((session) => session.phase === 'skipped').length,
-    failed: sessions.filter((session) => session.phase === 'failed').length,
+    push: sessions.filter((session) => session.execution.direction === 'push').length,
+    pull: sessions.filter((session) => session.execution.direction === 'pull').length,
+    skipped: sessions.filter((session) => session.relation === 'plan.remote-deleted').length,
+    failed: sessions.filter((session) => session.execution.outcome === 'exec.failed').length,
   }
 }

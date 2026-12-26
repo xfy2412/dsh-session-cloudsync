@@ -644,6 +644,7 @@ export type SyncErrorKind =
   | 'format'
   | 'config'
   | 'attachment'
+  | 'write-owned'
   | 'unknown'
 
 /** 分类后的错误。 */
@@ -3578,7 +3579,7 @@ async function resolveRootSessionId(
  * @returns 会话拉取结果。
  */
 /** DSH 的写所有权冲突；由持久化 provider 统一抛出。 */
-function isSessionAlreadyOwned(error: unknown): boolean {
+export function isSessionAlreadyOwned(error: unknown): boolean {
   return error instanceof Error
     && (error.name === 'SessionAlreadyOwnedError'
       || /already owned by an active write handle/u.test(error.message))

@@ -119,7 +119,7 @@ test('应用接线：未配置时仍注册状态/设置/手动同步路由', asy
   assert.match(events.headers.get('content-type') ?? '', /^text\/event-stream/)
   const reader = events.body.getReader()
   const first = await reader.read()
-  assert.match(new TextDecoder().decode(first.value), /"schemaVersion":2/)
+  assert.match(new TextDecoder().decode(first.value), /"schemaVersion":3/)
   await reader.cancel()
 
   const sync = await route(connection, '/api/session-cloudsync/sync').fetch(new Request('http://host/api/session-cloudsync/sync', { method: 'POST' }))

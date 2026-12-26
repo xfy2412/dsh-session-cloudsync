@@ -5,7 +5,7 @@ import { PerfCollector } from '../src/perf.ts'
 /** 造最小状态。 */
 function status(runId = 7) {
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     statusVersion: 1,
     configured: true,
     reason: null,
@@ -20,8 +20,14 @@ function status(runId = 7) {
     pending: null,
     revision: 0,
     sessions: [
-      { sessionId: 's1', phase: 'done', push: { direction: 'push', status: 'pushed', doneEvents: 2 }, pull: undefined },
-      { sessionId: 's2', phase: 'failed', push: undefined, pull: { direction: 'pull', status: 'error', doneEvents: 1 } },
+      {
+        sessionId: 's1', relation: 'plan.in-sync', resolution: null,
+        execution: { phase: 'exec.finished', outcome: 'exec.succeeded', direction: 'push', totalEvents: 2, doneEvents: 2 },
+      },
+      {
+        sessionId: 's2', relation: 'plan.remote-ahead', resolution: null,
+        execution: { phase: 'exec.finished', outcome: 'exec.failed', direction: 'pull', totalEvents: 1, doneEvents: 1 },
+      },
     ],
   }
 }

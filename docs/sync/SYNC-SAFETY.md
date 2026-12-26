@@ -205,7 +205,7 @@ closers/end-seed。所以 composer block 与列表拦截是防误 resume/分叉�
 
 客户端需要知道哪些会话处于 `applying` / `openTail` / safe 落后 / `diverged`。M4 已落地：
 
-- **宿主 API**：`GET /api/session-cloudsync/status`（schema v2）提供运行中/上次结果/退避/pending、全局 `deviceLease`，以及每个会话一行的聚合视图：`phase`、`push`/`pull` 方向、`pending.upload/download`、`tailOpen`、`remoteAhead`；`GET /api/session-cloudsync/session-status?id=` 返回单会话只读规划（与整轮 scan 共用 `planRound`，宿主侧 2s 缓存）；`GET /api/session-cloudsync/events?until=idle` 提供同一快照的 SSE 增量流（心跳、合并、abort 清理、空闲关闭）；`POST /api/session-cloudsync/sync` 空 body = 手动整轮，`{sessionId, direction}` = 单会话定向；`POST /api/session-cloudsync/session-scope {sessionId, enabled, choice?}` 切换上传白名单（未绑定工作区时返回候选）；自动同步由 `nextRunAt` 自调度；
+- **宿主 API**：`GET /api/session-cloudsync/status`（schema v3）提供运行中/上次结果/退避/pending、全局 `deviceLease`，以及每个会话一行的聚合视图：`relation`（`plan.*`）、`execution`（`exec.*`，含 stage/outcome/error）、`resolution`（`resolution.local-only` / `accept-remote`）、`pending.upload/download`、`tailOpen` 等；`GET /api/session-cloudsync/session-status?id=` 返回单会话只读规划（与整轮 scan 共用 `planRound`，宿主侧 2s 缓存）；`GET /api/session-cloudsync/events?until=idle` 提供同一快照的 SSE 增量流（心跳、合并、abort 清理、空闲关闭）；`POST /api/session-cloudsync/sync` 空 body = 手动整轮，`{sessionId, direction}` = 单会话定向；`POST /api/session-cloudsync/session-scope {sessionId, enabled, choice?}` 切换上传白名单（未绑定工作区时返回候选）；自动同步由 `nextRunAt` 自调度；
 - **全局单写者租约**：`/status.deviceLease` 投影本机对 `sync` 资源的持有状态；进程存活期间 20s 续租，服务端 TTL 60s；没有 held 时宿主**跳过上传、仍然拉取**；租约只限制上传，不限制本机继续打开/写入会话——client 的 `sessionBlockReason` 已不看租约，只把底栏「推送」按钮置灰并在气泡错误行显示租约原因（`client/index.js`）；
 - **apply 中**：`pending.sessionId` 命中时 composer 与列表行都拦；
 - **开放尾**：冷会话 `tailOpen: true` 时拦列表打开与 composer；live 会话允许打开，只拦输入；
@@ -249,7 +249,7 @@ closers/end-seed。所以 composer block 与列表拦截是防误 resume/分叉�
 
 ## 7. M4 客户端检查清单
 
-- [x] 等价 `syncState` 状态通道（`/status` v2 的 `sessions[].phase` / `pending` / `tailOpen` / `remoteAhead`）落地；
+- [x] 等价 `syncState` 状态通道（`/status` v3 的 `relation` / `execution` / `resolution` / `pending` / `tailOpen`）落地；
 - [x] 自调度 `nextRunAt` + `/events` SSE（合并/心跳/abort/空闲关闭），客户端按需长连接、失败退避轮询；
 - [x] `ctx.conversation.blocks.set` 对 `applying` / `openTail` / safe 落后三种状态生效；
 - [x] 捕获阶段拦截 `[data-row-key]`，覆盖 click / pointerdown / keydown（**仅侧栏会话行**）；

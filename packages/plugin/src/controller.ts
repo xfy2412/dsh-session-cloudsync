@@ -13,6 +13,7 @@ import {
   type PullReport,
   type PullSessionReport,
   type PullState,
+  type SessionCompression,
   type SessionSyncReport,
   type SyncErrorKind,
   type SyncLogger,
@@ -25,16 +26,51 @@ import type {
   BlockedDecisionView,
   BlockedSessionView,
   DeviceLeaseView,
-  SyncDirectionPhase,
-  SyncDirectionStatus,
+  ExecutionOutcome,
+  ExecutionPhase,
+  PlanRelation,
+  SessionResolution,
+  SyncExecutionStatus,
   SyncErrorView,
   SyncRunView,
   SyncSchedulerView,
-  SyncSessionPhase,
   SyncSessionStatus,
   SyncStatus,
   SyncTaskView,
 } from './status.ts'
+
+/** 内部方向阶段（旧引擎报告适配层，不对外发布）。 */
+type SyncDirectionPhase =
+  | 'planned'
+  | 'transferring'
+  | 'committing'
+  | 'applying'
+  | 'done'
+  | 'up-to-date'
+  | 'deferred'
+  | 'skipped'
+  | 'failed'
+
+/** 内部方向视图；仅 controller 内部聚合使用。 */
+interface SyncDirectionStatus {
+  readonly sessionId: string
+  readonly direction: 'push' | 'pull'
+  readonly phase: SyncDirectionPhase
+  readonly stage?: SyncStage
+  readonly status: string
+  readonly totalEvents: number
+  readonly doneEvents: number
+  readonly pendingEvents?: number
+  readonly batches?: number
+  readonly applied?: number
+  readonly bytes?: number
+  readonly compression?: SessionCompression
+  readonly tailOpen?: boolean
+  readonly cwdNonPortable?: boolean
+  readonly workspaceKey?: string
+  readonly kind?: SyncErrorKind
+  readonly error?: string
+}
 
 /** 默认不自动重试、只等待配置或人工处理的错误。 */
 export const DEFAULT_NON_RETRYABLE: ReadonlySet<SyncErrorKind> = new Set([
@@ -69,6 +105,17 @@ export interface TaskExecutionResult {
   /** 会话生命周期；与 blocked 判定绑定到具体一代会话。 */
   readonly createdAt?: number
   readonly formatVersion?: number
+  /** 执行结果（新状态模型）；缺省由 state 推导。 */
+  readonly outcome?: ExecutionOutcome
+  /** 执行后确认的计划关系（例如 pull 成功后变为 in-sync）。 */
+  readonly relation?: PlanRelation
+}
+
+/** hold 失败：显式返回，不静默跳过。 */
+export interface HoldFailure {
+  readonly sessionId: string
+  readonly message: string
+  readonly outcome: 'exec.write-owned' | 'exec.blocked' | 'exec.failed'
 }
 
 /** 新任务模式注入。 */
@@ -80,8 +127,10 @@ export interface TaskRunner {
     task: SyncTaskView,
     update: (patch: Partial<SyncTaskView>) => void,
   ) => Promise<TaskExecutionResult>
-  /** 执行前占住需要拉取的会话写句柄；实现方负责释放。 */
-  readonly hold?: (tasks: readonly SyncTaskView[]) => Promise<void>
+  /** 执行前占住需要拉取的会话写句柄；失败必须显式返回。 */
+  readonly hold?: (tasks: readonly SyncTaskView[]) => Promise<readonly HoldFailure[] | void>
+  /** 按会话释放 hold 句柄（pull 任务结束后立即调用）。 */
+  readonly releaseHold?: (sessionId: string) => Promise<void>
   /** 释放 hold 占用的句柄。 */
   readonly releaseHolds?: () => Promise<void>
 }
@@ -159,7 +208,7 @@ export class SyncController {
   private sessions: readonly SyncDirectionStatus[] = []
   private live: readonly SyncDirectionStatus[] = []
   private taskViews: readonly SyncTaskView[] = []
-  private stableViews: readonly SyncSessionStatus[] = []
+  private stableViews: readonly StableSessionState[] = []
   private readonly ordinals = new Map<string, number>()
   private nextOrdinal = 0
   private statusVersion = 0
@@ -197,7 +246,7 @@ export class SyncController {
   snapshot(): SyncStatus {
     const configuration = this.options.configuration()
     return {
-      schemaVersion: 2,
+      schemaVersion: 3,
       statusVersion: this.statusVersion,
       configured: configuration.configured,
       reason: configuration.reason ?? null,
@@ -287,8 +336,22 @@ export class SyncController {
       value.decision = entry as BlockedDecisionView
       value.updatedAt = now
     }
+    // 任务模式的新状态直接来自 taskViews：规划完成即可发布 relation，
+    // 不等 pull 结束才由旧方向报告补 remoteAhead。
+    for (const task of this.taskViews) {
+      const value = ensure(task.sessionId)
+      value.task = task
+      if (task.direction === 'pull' && task.state !== 'done'
+        && task.state !== 'failed' && task.state !== 'blocked') {
+        value.remoteAhead = true
+      }
+      if (task.direction === 'pull' && task.state === 'done' && task.outcome !== 'exec.partial') {
+        value.remoteAhead = false
+      }
+      value.updatedAt = now
+    }
 
-    const result = [...map.values()]
+    const internal = [...map.values()]
       .filter((entry) => {
         const attention = entry.blocked !== undefined
           || entry.decision !== undefined
@@ -300,6 +363,7 @@ export class SyncController {
           && !attention
         return !unselectedLocal
       })
+    const result = internal
       .map((entry) => finishSessionView(entry, now))
       .sort((left, right) => {
         const leftOrdinal = this.ordinals.get(left.sessionId) ?? Number.MAX_SAFE_INTEGER
@@ -308,7 +372,12 @@ export class SyncController {
       })
     // live 只是本轮临时进度，不能写进稳定表；否则没有最终报告的实时行会
     // 永远停留在 running。计划占位行仍保留。
-    if (!this.running) this.stableViews = result
+    if (!this.running) {
+      this.stableViews = internal.map((entry) => {
+        const { task: _task, ...stable } = entry
+        return stable
+      })
+    }
     return result
   }
 
@@ -516,12 +585,8 @@ export class SyncController {
         doneEvents: 0,
       }
       if (previous === undefined) {
-        const next: SyncSessionStatus = {
+        const next: StableSessionState = {
           sessionId: entry.sessionId,
-          phase: state === 'up-to-date' ? 'done' : state === 'planned' ? 'planned' : 'deferred',
-          pending: { upload: 0, download: 0 },
-          totalEvents: 0,
-          doneEvents: 0,
           live: false,
           tailOpen: false,
           remoteAhead: state === 'remote-ahead',
@@ -666,8 +731,11 @@ export class SyncController {
     errors: Array<{ kind: SyncErrorKind; message: string }>,
   ): Promise<void> {
     const runner = this.options.tasks!
-      // 展示顺序由 ordinal 固定；执行时新拉取的子代理先于父会话创建。
+      // pull 优先，避免官方先打开会话；新拉取的子代理仍深度优先。
       const execution = [...this.taskViews].sort((left, right) => {
+        const leftPull = left.direction === 'pull' ? 0 : 1
+        const rightPull = right.direction === 'pull' ? 0 : 1
+        if (leftPull !== rightPull) return leftPull - rightPull
         const leftNewPull = left.direction === 'pull' && left.reason === 'local-missing'
         const rightNewPull = right.direction === 'pull' && right.reason === 'local-missing'
         if (leftNewPull && rightNewPull && left.depth !== right.depth) return right.depth - left.depth
@@ -677,38 +745,51 @@ export class SyncController {
         if (task.state === 'failed' || task.state === 'deferred' || task.state === 'blocked') continue
         this.updateTask({ ...task, state: 'running' })
         try {
-          const result = await runner.execute(task, (patch) => {
-            const current = this.taskViews.find((item) => item.sessionId === task.sessionId) ?? task
-            this.updateTask({ ...current, ...patch })
-          })
-          if (result.state === 'done') {
-            // 保留完成结果，直到下一轮 scan 建立新任务表。
+          try {
+            const result = await runner.execute(task, (patch) => {
+              const current = this.taskViews.find((item) => item.sessionId === task.sessionId) ?? task
+              this.updateTask({ ...current, ...patch })
+            })
+            if (result.state === 'done') {
+              // 保留完成结果，直到下一轮 scan 建立新任务表。
+              const current = this.taskViews.find((item) => item.sessionId === task.sessionId) ?? task
+              this.updateTask({
+                ...current,
+                state: 'done',
+                stage: 'done',
+                progress: 1,
+                totalEvents: result.totalEvents ?? current.totalEvents,
+                doneEvents: result.doneEvents ?? result.totalEvents ?? current.totalEvents,
+                outcome: result.outcome ?? 'exec.succeeded',
+                relation: result.relation ?? 'plan.in-sync',
+                ...result.totalBytes === undefined ? {} : { totalBytes: result.totalBytes },
+                ...result.doneBytes === undefined ? {} : { doneBytes: result.doneBytes },
+              })
+              continue
+            }
             const current = this.taskViews.find((item) => item.sessionId === task.sessionId) ?? task
             this.updateTask({
               ...current,
-              state: 'done',
-              stage: 'done',
-              progress: 1,
-              totalEvents: result.totalEvents ?? current.totalEvents,
-              doneEvents: result.doneEvents ?? result.totalEvents ?? current.totalEvents,
-              ...result.totalBytes === undefined ? {} : { totalBytes: result.totalBytes },
-              ...result.doneBytes === undefined ? {} : { doneBytes: result.doneBytes },
+              ...result,
+              state: result.state,
+              ...result.outcome === undefined && result.state === 'failed'
+                ? { outcome: result.kind === 'diverged' ? 'exec.blocked' : 'exec.failed' }
+                : {},
+              ...result.relation === undefined && result.kind === 'diverged'
+                ? { relation: 'plan.history-diverged' }
+                : {},
+              progress: result.totalEvents === undefined || result.totalEvents <= 0
+                ? 0
+                : Math.min(1, (result.doneEvents ?? 0) / result.totalEvents),
             })
-            continue
-          }
-          const current = this.taskViews.find((item) => item.sessionId === task.sessionId) ?? task
-          this.updateTask({
-            ...current,
-            ...result,
-            state: result.state,
-            progress: result.totalEvents === undefined || result.totalEvents <= 0
-              ? 0
-              : Math.min(1, (result.doneEvents ?? 0) / result.totalEvents),
-          })
-          if (result.state === 'failed') {
-            const kind = result.kind ?? 'unknown'
-            this.blockTask(task, kind, result.error ?? `会话 ${task.sessionId} 同步失败`, result)
-            errors.push({ kind, message: result.error ?? `会话 ${task.sessionId} 同步失败` })
+            if (result.state === 'failed') {
+              const kind = result.kind ?? 'unknown'
+              this.blockTask(task, kind, result.error ?? `会话 ${task.sessionId} 同步失败`, result)
+              errors.push({ kind, message: result.error ?? `会话 ${task.sessionId} 同步失败` })
+            }
+          } finally {
+            // 一个 pull 完成就释放它自己的句柄，不等整个队列结束。
+            if (task.direction === 'pull') await runner.releaseHold?.(task.sessionId)
           }
         } catch (error: unknown) {
           const classified = classifySyncError(error)
@@ -723,6 +804,8 @@ export class SyncController {
             state: 'failed',
             stage: 'failed',
             error: classified.message,
+            outcome: classified.kind === 'diverged' ? 'exec.blocked' : 'exec.failed',
+            ...classified.kind === 'diverged' ? { relation: 'plan.history-diverged' } : {},
           })
           this.options.logger?.warn(`dsh-session-cloudsync: ${task.sessionId} 任务失败（${classified.kind}）：${classified.message}`)
         }
@@ -758,7 +841,7 @@ export class SyncController {
     }
     this.bump()
     const errors: Array<{ kind: SyncErrorKind; message: string }> = []
-    await this.options.tasks.hold?.(this.taskViews)
+    await this.holdTasks(this.options.tasks)
     try {
       await this.executeTaskList(errors)
     } finally {
@@ -923,7 +1006,7 @@ export class SyncController {
         },
       }
       this.bump()
-      await runner.hold?.(this.taskViews)
+      await this.holdTasks(runner)
       try {
         await this.executeTaskList(errors)
       } finally {
@@ -979,6 +1062,30 @@ export class SyncController {
 
   private now(): number {
     return this.options.now?.() ?? Date.now()
+  }
+
+  /**
+   * 执行前尝试占用 pull 会话的写句柄。
+   *
+   * hold 失败必须明确落到任务上：不改变 relation（仍保留 remote-ahead），
+   * 也不恢复 composer；只是把这一条任务标成对应的执行结果。
+   */
+  private async holdTasks(runner: TaskRunner): Promise<void> {
+    const pullTasks = this.taskViews.filter((task) =>
+      task.direction === 'pull' && task.state !== 'blocked' && task.state !== 'done'
+      && task.state !== 'failed' && task.state !== 'deferred')
+    if (pullTasks.length === 0) return
+    const failures = await runner.hold?.(pullTasks) ?? []
+    for (const failure of failures) {
+      const task = this.taskViews.find((item) => item.sessionId === failure.sessionId)
+      if (task === undefined) continue
+      this.updateTask({
+        ...task,
+        state: 'deferred',
+        error: failure.message,
+        outcome: failure.outcome,
+      })
+    }
   }
 
   /**
@@ -1223,8 +1330,8 @@ function stageOfStatus(_direction: 'push' | 'pull', status: string): SyncStage |
   return undefined
 }
 
-/** 聚合视图的可变中间态。 */
-interface MutableSessionStatus {
+/** 稳定聚合状态的内部中间态；对外只发布 SyncSessionStatus。 */
+interface StableSessionState {
   readonly sessionId: string
   push?: SyncDirectionStatus
   pull?: SyncDirectionStatus
@@ -1236,6 +1343,11 @@ interface MutableSessionStatus {
   blocked?: BlockedSessionView
   decision?: BlockedDecisionView
   updatedAt: number
+}
+
+interface MutableSessionStatus extends StableSessionState {
+  /** 当前任务模式的临时任务（不写入 stableViews）。 */
+  task?: SyncTaskView
 }
 
 /** 收束聚合视图并计算阶段/计数。 */
@@ -1251,49 +1363,134 @@ function finishSessionView(entry: MutableSessionStatus, now: number): SyncSessio
   const totalEvents = (entry.push?.totalEvents ?? 0) + (entry.pull?.totalEvents ?? 0)
   const doneEvents = (entry.push?.doneEvents ?? 0) + (entry.pull?.doneEvents ?? 0)
   const directions = [entry.push, entry.pull].filter((value): value is SyncDirectionStatus => value !== undefined)
-  const failed = directions.some((direction) => direction.phase === 'failed')
-  const running = directions.some((direction) => direction.phase === 'transferring'
-    || direction.phase === 'committing' || direction.phase === 'applying')
-  const deferred = entry.live || entry.remoteAhead || entry.cwdPending
-    || entry.unmapped !== undefined
-    || entry.pull?.phase === 'deferred'
-    || entry.push?.status === 'local-ahead'
-    || (entry.push?.phase === 'deferred' && entry.remoteAhead)
-  const terminal = directions.length > 0 && directions.every((direction) =>
-    direction.phase === 'done' || direction.phase === 'up-to-date' || direction.phase === 'skipped'
-    || (direction.direction === 'push' && direction.status === 'remote-ahead' && !entry.remoteAhead))
-  const phase: SyncSessionPhase = entry.blocked !== undefined
-    ? 'blocked'
-    : failed
-      ? 'failed'
-      : running
-        ? 'running'
-        : deferred
-          ? 'deferred'
-          : terminal
-            ? (directions.every((direction) => direction.phase === 'skipped') ? 'skipped' : 'done')
-            : 'planned'
   const stage = directions.map((direction) => direction.stage)
     .find((value) => value !== undefined && value !== 'done' && value !== 'failed')
     ?? directions.map((direction) => direction.stage).find((value) => value !== undefined)
   const compression = entry.pull?.compression ?? entry.push?.compression
+  const relation = relationOf(entry)
+  const execution = executionOf(entry, relation, stage, totalEvents, doneEvents)
+  const lifecycleSource = entry.blocked ?? entry.decision
+  const lifecycle = lifecycleSource !== undefined
+    ? { createdAt: lifecycleSource.createdAt, formatVersion: lifecycleSource.formatVersion }
+    : entry.task?.createdAt !== undefined && entry.task.formatVersion !== undefined
+      ? { createdAt: entry.task.createdAt, formatVersion: entry.task.formatVersion }
+      : undefined
   return {
     sessionId: entry.sessionId,
-    phase,
-    ...stage === undefined ? {} : { stage },
-    ...entry.push === undefined ? {} : { push: entry.push },
-    ...entry.pull === undefined ? {} : { pull: entry.pull },
+    relation,
+    execution,
+    resolution: entry.decision === undefined ? null : 'resolution.local-only',
+    ...lifecycle === undefined ? {} : { lifecycle },
+    ...entry.task?.localLastSeq === undefined ? {} : { localLastSeq: entry.task.localLastSeq },
+    ...entry.task?.remoteLastSeq === undefined ? {} : { remoteLastSeq: entry.task.remoteLastSeq },
+    ...entry.task?.headChainHash === undefined ? {} : { headChainHash: entry.task.headChainHash },
+    ...entry.task?.formatVersion === undefined ? {} : { formatVersion: entry.task.formatVersion },
     pending: { upload, download },
     totalEvents,
     doneEvents,
     live: entry.live,
     tailOpen: entry.tailOpen,
-    remoteAhead: entry.remoteAhead,
     ...compression === undefined ? {} : { compression },
     cwdPending: entry.cwdPending,
-    ...entry.unmapped === undefined ? {} : { unmapped: entry.unmapped },
-    ...entry.blocked === undefined ? {} : { blocked: entry.blocked },
-    ...entry.decision === undefined ? {} : { decision: entry.decision },
     updatedAt: now,
+  }
+}
+
+/** 从内部方向状态推断计划关系；任务模式优先使用 task.relation。 */
+function relationOf(entry: MutableSessionStatus): PlanRelation {
+  if (entry.task?.relation !== undefined) return entry.task.relation
+  if (entry.blocked !== undefined || entry.decision !== undefined) return 'plan.history-diverged'
+  if (entry.unmapped !== undefined || entry.pull?.status === 'unmapped') return 'plan.workspace-unmapped'
+  if (entry.pull?.status === 'tombstone') return 'plan.remote-deleted'
+  if (entry.pull && (entry.pull.status === 'pulling' || entry.pull.status === 'partial'
+    || entry.pull.status === 'local-active' || entry.pull.status === 'write-owned')) return 'plan.remote-ahead'
+  if (entry.pull && (entry.pull.status === 'pulled' || entry.pull.status === 'up-to-date')) {
+    return entry.push?.status === 'local-ahead' ? 'plan.local-ahead' : 'plan.in-sync'
+  }
+  if (entry.push && (entry.push.status === 'pushing' || entry.push.phase === 'transferring'
+    || entry.push.phase === 'committing')) return 'plan.local-ahead'
+  if (entry.remoteAhead) return 'plan.remote-ahead'
+  if (entry.push?.status === 'local-ahead' || entry.pull?.status === 'local-ahead') return 'plan.local-ahead'
+  if (entry.push?.status === 'remote-ahead' || entry.pull?.status === 'remote-ahead') return 'plan.remote-ahead'
+  if (entry.push?.status === 'planned' && entry.pull === undefined) return 'plan.local-ahead'
+  if (entry.pull?.status === 'planned' && entry.push === undefined) return 'plan.remote-ahead'
+  return 'plan.in-sync'
+}
+
+/** 由任务或旧方向视图推导新执行状态。 */
+function executionOf(
+  entry: MutableSessionStatus,
+  relation: PlanRelation,
+  legacyStage: SyncStage | undefined,
+  totalEvents: number,
+  doneEvents: number,
+): SyncExecutionStatus {
+  const task = entry.task
+  if (task !== undefined) {
+    const phase: ExecutionPhase = task.state === 'checking' || task.state === 'queued'
+      ? 'exec.queued'
+      : task.state === 'running'
+        ? 'exec.running'
+        : 'exec.finished'
+    const outcome: ExecutionOutcome | undefined = task.outcome
+      ?? (task.state === 'done'
+        ? 'exec.succeeded'
+        : task.state === 'failed'
+          ? task.kind === 'diverged' ? 'exec.blocked' : 'exec.failed'
+          : task.state === 'blocked'
+            ? 'exec.blocked'
+            : undefined)
+    const errorKind = task.kind ?? (task.outcome === 'exec.write-owned' ? 'write-owned' : 'unknown')
+    return {
+      phase,
+      ...outcome === undefined ? {} : { outcome },
+      direction: task.direction,
+      ...task.stage === undefined ? {} : { stage: task.stage },
+      totalEvents: task.totalEvents,
+      doneEvents: task.doneEvents,
+      progress: task.progress,
+      pendingEvents: Math.max(0, task.totalEvents - task.doneEvents),
+      ...task.error === undefined ? {} : { error: { kind: errorKind, message: task.error } },
+    }
+  }
+  const directions = [entry.push, entry.pull].filter((value): value is SyncDirectionStatus => value !== undefined)
+  const active = directions.find((direction) =>
+    direction.phase === 'transferring' || direction.phase === 'committing' || direction.phase === 'applying')
+  const primary = active ?? entry.pull ?? entry.push
+  const writeOwned = directions.some((direction) => direction.status === 'write-owned')
+  const partial = directions.some((direction) => direction.status === 'partial')
+  const failed = directions.some((direction) => direction.phase === 'failed')
+  const outcome: ExecutionOutcome | undefined = writeOwned
+    ? 'exec.write-owned'
+    : partial
+      ? 'exec.partial'
+      : entry.blocked !== undefined || relation === 'plan.history-diverged'
+        ? 'exec.blocked'
+        : failed
+          ? 'exec.failed'
+          : directions.length === 0
+            ? undefined
+            : directions.every((direction) => direction.phase === 'done' || direction.phase === 'up-to-date'
+              || direction.phase === 'skipped'
+              || (direction.direction === 'push' && direction.status === 'remote-ahead' && !entry.remoteAhead))
+              ? directions.every((direction) => direction.phase === 'skipped') ? 'exec.blocked' : 'exec.succeeded'
+              : undefined
+  const errorSource = entry.blocked !== undefined
+    ? { kind: entry.blocked.kind, message: entry.blocked.message }
+    : primary?.error !== undefined
+      ? { kind: primary.kind ?? 'unknown', message: primary.error }
+      : undefined
+  return {
+    phase: active !== undefined ? 'exec.running' : directions.length === 0 ? 'exec.idle' : 'exec.finished',
+    ...outcome === undefined ? {} : { outcome },
+    ...primary === undefined ? {} : { direction: primary.direction },
+    ...primary?.stage !== undefined ? { stage: primary.stage } : legacyStage === undefined ? {} : { stage: legacyStage },
+    totalEvents,
+    doneEvents,
+    ...primary?.pendingEvents === undefined ? {} : { pendingEvents: primary.pendingEvents },
+    ...primary?.batches === undefined ? {} : { batches: primary.batches },
+    ...primary?.applied === undefined ? {} : { applied: primary.applied },
+    ...primary?.bytes === undefined ? {} : { bytes: primary.bytes },
+    ...errorSource === undefined ? {} : { error: errorSource },
   }
 }

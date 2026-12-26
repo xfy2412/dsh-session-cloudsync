@@ -81,7 +81,7 @@ test('控制器：手动任务模式先完成全部校验再执行', async () =>
   assert.deepEqual(controller.snapshot().run.tasks.map((task) => task.state), ['checking', 'checking'])
   releaseScan()
   const result = await running
-  assert.deepEqual(events, ['scan:start', 'scan:done', 'execute:s1', 'execute:s2'])
+  assert.deepEqual(events, ['scan:start', 'scan:done', 'execute:s2', 'execute:s1'])
   assert.equal(result.ok, true)
   assert.equal(result.status.run.mode, 'manual')
   assert.deepEqual(result.status.run.tasks.map((task) => task.state), ['done', 'done'])
@@ -169,7 +169,8 @@ test('控制器：任务模式的 diverged 失败也会稳定进入 blocked', as
   const result = await controller.run({ manual: true })
   assert.equal(result.ok, false)
   assert.equal(controller.isBlocked('bad', 10, 4), true)
-  assert.equal(result.status.sessions.find((session) => session.sessionId === 'bad').blocked.kind, 'diverged')
+  assert.equal(result.status.sessions.find((session) => session.sessionId === 'bad').relation, 'plan.history-diverged')
+  assert.equal(result.status.sessions.find((session) => session.sessionId === 'bad').execution.outcome, 'exec.blocked')
 })
 
 test('控制器：实时阶段进入 live，轮次结束后收敛', async () => {
@@ -185,9 +186,10 @@ test('控制器：实时阶段进入 live，轮次结束后收敛', async () => 
   const during = fixture.controller.snapshot().sessions
   assert.equal(during.length, 1)
   assert.equal(during[0].sessionId, 's1')
-  assert.equal(during[0].phase, 'running')
-  assert.equal(during[0].push.status, 'pushing')
-  assert.equal(during[0].push.stage, 'sealing')
+  assert.equal(during[0].relation, 'plan.local-ahead')
+  assert.equal(during[0].execution.phase, 'exec.running')
+  assert.equal(during[0].execution.direction, 'push')
+  assert.equal(during[0].execution.stage, 'sealing')
   await running
   assert.deepEqual(fixture.controller.snapshot().sessions, [])
 })
@@ -217,7 +219,7 @@ test('控制器：成功一轮更新状态、revision 与逐会话视图', async
   assert.equal(result.status.revision, 7)
   assert.equal(result.status.pending, null)
 
-  assert.equal(result.status.schemaVersion, 2)
+  assert.equal(result.status.schemaVersion, 3)
   assert.equal(result.status.run.state, 'finished')
   assert.equal(result.status.run.trigger, 'auto')
   assert.equal(result.status.scheduler.intervalMs, 60_000)
@@ -225,16 +227,17 @@ test('控制器：成功一轮更新状态、revision 与逐会话视图', async
   const sessions = result.status.sessions
   assert.deepEqual(sessions.map((session) => session.sessionId), ['s1', 's2', 's3', 's4'])
   const byId = Object.fromEntries(sessions.map((session) => [session.sessionId, session]))
-  assert.equal(byId.s1.phase, 'done')
-  assert.equal(byId.s1.push.status, 'pushed')
+  assert.equal(byId.s1.relation, 'plan.in-sync')
+  assert.equal(byId.s1.execution.outcome, 'exec.succeeded')
+  assert.equal(byId.s1.execution.direction, 'push')
   assert.equal(byId.s1.tailOpen, true)
-  assert.equal(byId.s2.phase, 'skipped')
-  assert.equal(byId.s2.push.error, '子代理会话默认不同步')
-  assert.equal(byId.s3.phase, 'done')
-  assert.equal(byId.s3.pull.applied, 4)
-  assert.equal(byId.s3.pull.totalEvents, 4)
-  assert.equal(byId.s4.phase, 'done')
-  assert.equal(byId.s4.pull.status, 'up-to-date')
+  assert.equal(byId.s2.execution.outcome, 'exec.blocked')
+  assert.equal(byId.s2.execution.error.message, '子代理会话默认不同步')
+  assert.equal(byId.s3.relation, 'plan.in-sync')
+  assert.equal(byId.s3.execution.applied, 4)
+  assert.equal(byId.s3.execution.totalEvents, 4)
+  assert.equal(byId.s4.relation, 'plan.in-sync')
+  assert.equal(byId.s4.execution.outcome, 'exec.succeeded')
   assert.deepEqual(fixture.persists.at(-1), { revision: 7 })
 })
 
@@ -258,7 +261,7 @@ test('控制器：计划列表跨轮保留，未选中的本地会话不进入�
   await fixture.controller.run()
   const after = fixture.controller.snapshot().sessions
   assert.deepEqual(after.map((session) => session.sessionId), ['remote-planned', 'local-selected'])
-  assert.equal(after.find((session) => session.sessionId === 'remote-planned').pull.status, 'planned')
+  assert.equal(after.find((session) => session.sessionId === 'remote-planned').relation, 'plan.remote-ahead')
   assert.equal(after.some((session) => session.sessionId === 'local-unselected'), false)
 })
 
@@ -284,8 +287,8 @@ test('控制器：提交阶段不回退已完成的事件数', async () => {
         doneEvents: 85,
       })
       const uploading = fixture.controller.snapshot().sessions.find((session) => session.sessionId === 's-commit')
-      assert.equal(uploading.push.totalEvents, 100)
-      assert.equal(uploading.push.doneEvents, 85)
+      assert.equal(uploading.execution.totalEvents, 100)
+      assert.equal(uploading.execution.doneEvents, 85)
 
       fixture.controller.updateProgress({
         sessionId: 's-commit',
@@ -295,8 +298,8 @@ test('控制器：提交阶段不回退已完成的事件数', async () => {
         progress: 1,
       })
       const committing = fixture.controller.snapshot().sessions.find((session) => session.sessionId === 's-commit')
-      assert.equal(committing.push.totalEvents, 100)
-      assert.equal(committing.push.doneEvents, 85)
+      assert.equal(committing.execution.totalEvents, 100)
+      assert.equal(committing.execution.doneEvents, 85)
       return pushReport([])
     },
   })
@@ -312,12 +315,11 @@ test('控制器：seed 使用本机/远端记录区分本地领先、远端领�
     { sessionId: 'planned', direction: 'pull' },
   ])
   const byId = new Map(fixture.controller.snapshot().sessions.map((session) => [session.sessionId, session]))
-  assert.equal(byId.get('local-ahead').push.status, 'local-ahead')
-  assert.equal(byId.get('local-ahead').phase, 'deferred')
-  assert.equal(byId.get('remote-ahead').pull.status, 'remote-ahead')
-  assert.equal(byId.get('remote-ahead').phase, 'deferred')
-  assert.equal(byId.get('same').phase, 'done')
-  assert.equal(byId.get('planned').phase, 'planned')
+  assert.equal(byId.get('local-ahead').relation, 'plan.local-ahead')
+  assert.equal(byId.get('remote-ahead').relation, 'plan.remote-ahead')
+  assert.equal(byId.get('same').relation, 'plan.in-sync')
+  assert.equal(byId.get('same').execution.outcome, 'exec.succeeded')
+  assert.equal(byId.get('planned').relation, 'plan.remote-ahead')
 })
 
 test('控制器：本地已有记录时 seed 修复遗留的 pull planned/unmapped', async () => {
@@ -330,16 +332,14 @@ test('控制器：本地已有记录时 seed 修复遗留的 pull planned/unmapp
   })
   await fixture.controller.run()
   assert.equal(
-    fixture.controller.snapshot().sessions.find((session) => session.sessionId === 's-local').pull.status,
-    'unmapped',
+    fixture.controller.snapshot().sessions.find((session) => session.sessionId === 's-local').relation,
+    'plan.workspace-unmapped',
   )
 
   fixture.controller.seedList([{ sessionId: 's-local', direction: 'push', state: 'local-ahead' }])
   fixture.controller.reconcileLocal(new Set(['s-local']), new Set(['s-local']))
   const row = fixture.controller.snapshot().sessions.find((session) => session.sessionId === 's-local')
-  assert.equal(row.push.status, 'local-ahead')
-  assert.equal(row.pull.status, 'up-to-date')
-  assert.equal(row.phase, 'deferred')
+  assert.equal(row.relation, 'plan.local-ahead')
 })
 
 test('控制器：reconcileLocal 移除未选中的纯本地旧行，保留选中的行', () => {
@@ -362,13 +362,13 @@ test('控制器：下一轮 seed 不把已完成的 pull 重置为待拉取', as
   fixture.controller.seedList([{ sessionId: 'remote-done', direction: 'pull' }])
   await fixture.controller.run()
   assert.equal(
-    fixture.controller.snapshot().sessions.find((session) => session.sessionId === 'remote-done').pull.status,
-    'up-to-date',
+    fixture.controller.snapshot().sessions.find((session) => session.sessionId === 'remote-done').relation,
+    'plan.in-sync',
   )
   fixture.controller.seedList([{ sessionId: 'remote-done', direction: 'pull' }])
   assert.equal(
-    fixture.controller.snapshot().sessions.find((session) => session.sessionId === 'remote-done').pull.status,
-    'up-to-date',
+    fixture.controller.snapshot().sessions.find((session) => session.sessionId === 'remote-done').relation,
+    'plan.in-sync',
   )
 })
 
@@ -383,8 +383,8 @@ test('控制器：逐批进度不丢下载/上传阶段', () => {
     sessionId: 'bench', direction: 'pull', phase: 'progress', progress: 0.4, totalEvents: 10, doneEvents: 4,
   })
   const row = fixture.controller.snapshot().sessions[0]
-  assert.equal(row.stage, 'downloading')
-  assert.equal(row.pull.doneEvents, 4)
+  assert.equal(row.execution.stage, 'downloading')
+  assert.equal(row.execution.doneEvents, 4)
 })
 
 test('控制器：映射回填 pull 期间显示运行阶段，结束后合并结果', () => {
@@ -402,9 +402,9 @@ test('控制器：映射回填 pull 期间显示运行阶段，结束后合并�
   })
   const during = fixture.controller.snapshot()
   assert.equal(during.running, true)
-  assert.equal(during.sessions[0].stage, 'downloading')
-  assert.equal(during.sessions[0].phase, 'running')
-  assert.equal(during.sessions[0].pull.doneEvents, 4)
+  assert.equal(during.sessions[0].execution.stage, 'downloading')
+  assert.equal(during.sessions[0].execution.phase, 'exec.running')
+  assert.equal(during.sessions[0].execution.doneEvents, 4)
 
   fixture.controller.endBackfill(pullReport([{
     sessionId: 'bench',
@@ -413,8 +413,8 @@ test('控制器：映射回填 pull 期间显示运行阶段，结束后合并�
   }], 3))
   const after = fixture.controller.snapshot()
   assert.equal(after.running, false)
-  assert.equal(after.sessions[0].phase, 'done')
-  assert.equal(after.sessions[0].pull.status, 'up-to-date')
+  assert.equal(after.sessions[0].relation, 'plan.in-sync')
+  assert.equal(after.sessions[0].execution.outcome, 'exec.succeeded')
 })
 
 test('控制器：cwd 警告保留到用户处理，clear 后消失', async () => {
@@ -422,7 +422,6 @@ test('控制器：cwd 警告保留到用户处理，clear 后消失', async () =
   const fixture = createController({ pull: async () => report })
   await fixture.controller.run()
   assert.equal(fixture.controller.snapshot().sessions.find((session) => session.sessionId === 's-cwd').cwdPending, true)
-  assert.equal(fixture.controller.snapshot().sessions.find((session) => session.sessionId === 's-cwd').pull.cwdNonPortable, true)
   assert.deepEqual(fixture.persists.at(-1), { revision: 1, cwdPending: ['s-cwd'] })
 
   // 下一轮没有这条会话时仍保留，避免提示在 revision 推进后丢失。
@@ -447,13 +446,16 @@ test('控制器：分叉会话进入 blocked、持久化，并在后续成功同
   const fixture = createController({ pull: async () => report })
   const first = await fixture.controller.run()
   assert.equal(first.ok, false)
-  assert.equal(fixture.controller.snapshot().sessions.find((session) => session.sessionId === 's-diverged').phase, 'blocked')
+  const diverged = fixture.controller.snapshot().sessions.find((session) => session.sessionId === 's-diverged')
+  assert.equal(diverged.relation, 'plan.history-diverged')
+  assert.equal(diverged.resolution, null)
+  assert.equal(diverged.execution.outcome, 'exec.blocked')
   assert.equal(fixture.controller.isBlocked('s-diverged', 10, 4), true)
   assert.deepEqual(fixture.persists.at(-1).blocked.map((entry) => entry.sessionId), ['s-diverged'])
 
   fixture.controller.resolveBlocked('s-diverged', 'ignore', 10, 4)
   assert.equal(fixture.controller.isBlocked('s-diverged', 10, 4), false)
-  assert.equal(fixture.controller.snapshot().sessions.find((session) => session.sessionId === 's-diverged').blocked, undefined)
+  assert.equal(fixture.controller.snapshot().sessions.find((session) => session.sessionId === 's-diverged').resolution, 'resolution.local-only')
   assert.deepEqual(fixture.persists.at(-1).blockedDecisions, [
     { sessionId: 's-diverged', action: 'ignore', message: '共享前缀批次 3 不一致（diverged）', at: 1_000, createdAt: 10, formatVersion: 4 },
   ])
@@ -467,7 +469,9 @@ test('控制器：分叉会话进入 blocked、持久化，并在后续成功同
   report = pullReport([{ sessionId: 's-diverged', status: 'up-to-date' }], 2)
   const second = await fixture.controller.run({ manual: true })
   assert.equal(second.ok, true)
-  assert.equal(fixture.controller.snapshot().sessions.find((session) => session.sessionId === 's-diverged').blocked, undefined)
+  const resolved = fixture.controller.snapshot().sessions.find((session) => session.sessionId === 's-diverged')
+  assert.equal(resolved.relation, 'plan.in-sync')
+  assert.equal(resolved.resolution, null)
   assert.equal(fixture.controller.isBlocked('s-diverged', 10, 4), false)
   assert.equal(fixture.persists.at(-1).blockedDecisions, undefined)
 })
@@ -485,18 +489,15 @@ test('控制器：blocked 决定按生命周期匹配，不误伤同 id 的新�
   await fixture.controller.run()
   assert.equal(fixture.controller.isBlocked('s-life', 10, 4), true)
   assert.equal(fixture.controller.isBlocked('s-life', 11, 4), false)
-  assert.deepEqual(fixture.controller.snapshot().sessions.find((session) => session.sessionId === 's-life').blocked, {
-    sessionId: 's-life',
-    kind: 'diverged',
-    message: 'diverged',
-    at: 1_000,
-    createdAt: 10,
-    formatVersion: 4,
-  })
+  const life = fixture.controller.snapshot().sessions.find((session) => session.sessionId === 's-life')
+  assert.equal(life.relation, 'plan.history-diverged')
+  assert.equal(life.resolution, null)
+  assert.deepEqual(life.lifecycle, { createdAt: 10, formatVersion: 4 })
+  assert.equal(life.execution.error.message, 'diverged')
 
   fixture.controller.resolveBlocked('s-life', 'ignore', 10, 4)
   assert.equal(fixture.controller.isBlocked('s-life', 10, 4), false)
-  assert.equal(fixture.controller.snapshot().sessions.find((session) => session.sessionId === 's-life').blocked, undefined)
+  assert.equal(fixture.controller.snapshot().sessions.find((session) => session.sessionId === 's-life').resolution, 'resolution.local-only')
 })
 
 test('控制器：忽略后可以从状态恢复为阻塞', async () => {
@@ -513,12 +514,12 @@ test('控制器：忽略后可以从状态恢复为阻塞', async () => {
   await fixture.controller.run()
   fixture.controller.resolveBlocked('s-restore', 'ignore', 20, 4)
   assert.equal(fixture.controller.isBlocked('s-restore', 20, 4), false)
-  assert.equal(fixture.controller.snapshot().sessions.find((session) => session.sessionId === 's-restore').decision.action, 'ignore')
+  assert.equal(fixture.controller.snapshot().sessions.find((session) => session.sessionId === 's-restore').resolution, 'resolution.local-only')
 
   fixture.controller.restoreBlocked('s-restore', 20, 4)
   assert.equal(fixture.controller.isBlocked('s-restore', 20, 4), true)
-  assert.equal(fixture.controller.snapshot().sessions.find((session) => session.sessionId === 's-restore').decision, undefined)
-  assert.equal(fixture.controller.snapshot().sessions.find((session) => session.sessionId === 's-restore').blocked.message, 'diverged')
+  assert.equal(fixture.controller.snapshot().sessions.find((session) => session.sessionId === 's-restore').resolution, null)
+  assert.equal(fixture.controller.snapshot().sessions.find((session) => session.sessionId === 's-restore').execution.error.message, 'diverged')
 })
 
 test('控制器：从状态文件恢复 blocked 项', () => {
@@ -529,9 +530,11 @@ test('控制器：从状态文件恢复 blocked 项', () => {
     },
   })
   assert.equal(fixture.controller.isBlocked('s-blocked', 10, 4), true)
-  assert.deepEqual(fixture.controller.snapshot().sessions.find((session) => session.sessionId === 's-blocked').blocked, {
-    sessionId: 's-blocked', kind: 'diverged', message: 'old divergence', at: 10, createdAt: 10, formatVersion: 4,
-  })
+  const blocked = fixture.controller.snapshot().sessions.find((session) => session.sessionId === 's-blocked')
+  assert.equal(blocked.relation, 'plan.history-diverged')
+  assert.equal(blocked.resolution, null)
+  assert.deepEqual(blocked.lifecycle, { createdAt: 10, formatVersion: 4 })
+  assert.equal(blocked.execution.error.message, 'old divergence')
 })
 
 test('控制器：会话聚合：push+pull 一行，pull 追平后清除 remote-ahead', async () => {
@@ -548,11 +551,10 @@ test('控制器：会话聚合：push+pull 一行，pull 追平后清除 remote-
   const sessions = result.status.sessions
   assert.equal(sessions.length, 1)
   assert.equal(sessions[0].sessionId, 's1')
-  assert.equal(sessions[0].remoteAhead, false)
-  assert.equal(sessions[0].phase, 'done')
-  assert.equal(sessions[0].push.status, 'remote-ahead')
-  assert.equal(sessions[0].push.pendingEvents, 5)
-  assert.equal(sessions[0].pull.applied, 5)
+  assert.equal(sessions[0].relation, 'plan.in-sync')
+  assert.equal(sessions[0].execution.outcome, 'exec.succeeded')
+  assert.equal(sessions[0].execution.direction, 'pull')
+  assert.equal(sessions[0].execution.applied, 5)
   assert.equal(sessions[0].pending.download, 0)
   assert.ok(result.status.statusVersion > before.statusVersion)
 })
@@ -568,9 +570,8 @@ test('控制器：local-active 聚合为 deferred 并保留待下载事件数', 
   })
   const result = await fixture.controller.run()
   const session = result.status.sessions[0]
-  assert.equal(session.phase, 'deferred')
   assert.equal(session.live, true)
-  assert.equal(session.remoteAhead, true)
+  assert.equal(session.relation, 'plan.remote-ahead')
   assert.equal(session.pending.download, 5)
 })
 
@@ -587,9 +588,9 @@ test('控制器：实时进度计数进入 live 聚合', async () => {
   })
   const running = fixture.controller.run()
   const live = fixture.controller.snapshot().sessions.find((session) => session.sessionId === 's1')
-  assert.equal(live.phase, 'running')
-  assert.equal(live.push.totalEvents, 10)
-  assert.equal(live.push.doneEvents, 4)
+  assert.equal(live.execution.phase, 'exec.running')
+  assert.equal(live.execution.totalEvents, 10)
+  assert.equal(live.execution.doneEvents, 4)
   assert.equal(live.pending.upload, 6)
   await running
 })
@@ -722,9 +723,9 @@ test('控制器：未映射会话跨轮次持久化，回填成功后移除', as
   assert.deepEqual(fixture.controller.unmappedSessions(), [])
   assert.equal(fixture.persists.at(-1).unmapped, undefined)
   const afterBackfill = fixture.controller.snapshot().sessions.find((session) => session.sessionId === 's1')
-  assert.equal(afterBackfill.pull.status, 'pulled')
-  assert.equal(afterBackfill.pull.applied, 3)
-  assert.equal(afterBackfill.phase, 'done')
+  assert.equal(afterBackfill.relation, 'plan.in-sync')
+  assert.equal(afterBackfill.execution.applied, 3)
+  assert.equal(afterBackfill.execution.outcome, 'exec.succeeded')
 })
 
 test('控制器：并发触发返回 already-running，上一轮结束后才允许下一轮', async () => {
@@ -779,7 +780,7 @@ test('控制器：全局租约不在时跳过推送，但仍拉取', async () =>
   assert.equal(pushCalls, 0)
   assert.equal(pullCalls, 1)
   assert.equal(result.status.deviceLease.state, 'foreign')
-  assert.equal(result.status.sessions.find((session) => session.sessionId === 's1').pull.applied, 2)
+  assert.equal(result.status.sessions.find((session) => session.sessionId === 's1').execution.applied, 2)
 })
 
 test('控制器：执行前占住拉取会话，结束后释放（异常也释放）', async () => {
@@ -811,4 +812,130 @@ test('控制器：执行前占住拉取会话，结束后释放（异常也释�
   const failed = await make(true).run({ manual: true })
   assert.equal(failed.ok, false)
   assert.deepEqual(events, ['hold:s1', 'execute', 'release'])
+})
+
+test('控制器：规划即发布 remote-ahead，hold 失败保留 relation 并显式记 write-owned', async () => {
+  const events = []
+  let releaseScan
+  const gate = new Promise((resolve) => { releaseScan = resolve })
+  const task = {
+    ordinal: 0, sessionId: 's-pull', rootId: 's-pull', depth: 0, direction: 'pull',
+    state: 'checking', reason: 'remote-ahead', relation: 'plan.remote-ahead',
+    totalEvents: 3, doneEvents: 0, progress: 0, localLastSeq: 3, remoteLastSeq: 6,
+  }
+  let controller
+  controller = new SyncController({
+    tasks: {
+      scan: async (_mode, hooks) => {
+        events.push('scan:start')
+        hooks.setTasks([task])
+        await gate
+        return { tasks: [{ ...task, state: 'queued' }] }
+      },
+      hold: async () => {
+        events.push('hold')
+        return [{ sessionId: 's-pull', message: 'already owned by an active write handle', outcome: 'exec.write-owned' }]
+      },
+      releaseHolds: async () => { events.push('release') },
+      execute: async () => { events.push('execute'); return { state: 'done' } },
+    },
+    persist: () => {},
+    configuration: () => ({ configured: true }),
+    intervalMs: 60_000,
+  })
+  const running = controller.run({ manual: true })
+  await new Promise((resolve) => setImmediate(resolve))
+  const planned = controller.snapshot().sessions.find((session) => session.sessionId === 's-pull')
+  assert.equal(planned.relation, 'plan.remote-ahead')
+  assert.equal(planned.execution.phase, 'exec.queued')
+  assert.equal(planned.resolution, null)
+  releaseScan()
+  const result = await running
+  assert.equal(result.ok, true)
+  assert.deepEqual(events, ['scan:start', 'hold', 'release'])
+  const after = result.status.sessions.find((session) => session.sessionId === 's-pull')
+  assert.equal(after.relation, 'plan.remote-ahead')
+  assert.equal(after.execution.outcome, 'exec.write-owned')
+  assert.match(after.execution.error.message, /already owned/u)
+  const taskAfter = result.status.run.tasks.find((item) => item.sessionId === 's-pull')
+  assert.equal(taskAfter.state, 'deferred')
+})
+
+test('控制器：pull 优先于 push，每个 pull 完成立即按会话释放并恢复 in-sync', async () => {
+  const events = []
+  const tasks = [
+    { ordinal: 0, sessionId: 'push-1', rootId: 'push-1', depth: 0, direction: 'push',
+      state: 'queued', reason: 'local-ahead', relation: 'plan.local-ahead', totalEvents: 1, doneEvents: 0, progress: 0 },
+    { ordinal: 1, sessionId: 'pull-1', rootId: 'pull-1', depth: 0, direction: 'pull',
+      state: 'queued', reason: 'remote-ahead', relation: 'plan.remote-ahead', totalEvents: 2, doneEvents: 0, progress: 0 },
+    { ordinal: 2, sessionId: 'pull-2', rootId: 'pull-2', depth: 1, direction: 'pull',
+      state: 'queued', reason: 'local-missing', relation: 'plan.local-missing', totalEvents: 3, doneEvents: 0, progress: 0 },
+  ]
+  let controller
+  controller = new SyncController({
+    tasks: {
+      scan: async () => ({ tasks }),
+      hold: async () => { events.push('hold'); return [] },
+      releaseHold: async (id) => { events.push('release:' + id) },
+      releaseHolds: async () => { events.push('releaseAll') },
+      execute: async (task) => {
+        events.push('execute:' + task.sessionId)
+        if (task.sessionId === 'push-1') {
+          const settled = controller.snapshot().sessions.find((session) => session.sessionId === 'pull-1')
+          assert.equal(settled.relation, 'plan.in-sync')
+          assert.equal(settled.execution.outcome, 'exec.succeeded')
+        }
+        return { state: 'done', totalEvents: task.totalEvents, doneEvents: task.totalEvents }
+      },
+    },
+    persist: () => {},
+    configuration: () => ({ configured: true }),
+    intervalMs: 60_000,
+  })
+  const result = await controller.run({ manual: true })
+  assert.equal(result.ok, true)
+  assert.deepEqual(events, [
+    'hold',
+    'execute:pull-1', 'release:pull-1',
+    'execute:pull-2', 'release:pull-2',
+    'execute:push-1',
+    'releaseAll',
+  ])
+  assert.equal(result.status.sessions.find((session) => session.sessionId === 'pull-1').relation, 'plan.in-sync')
+  assert.equal(result.status.sessions.find((session) => session.sessionId === 'pull-2').relation, 'plan.in-sync')
+  assert.equal(result.status.sessions.find((session) => session.sessionId === 'push-1').relation, 'plan.in-sync')
+})
+
+test('控制器：分叉是 history-diverged relation，用户决定映射为 local-only', async () => {
+  const controller = new SyncController({
+    tasks: {
+      scan: async () => ({
+        tasks: [{
+          ordinal: 0, sessionId: 'div', rootId: 'div', depth: 0, direction: 'push',
+          state: 'queued', reason: 'local-ahead', relation: 'plan.local-ahead',
+          totalEvents: 1, doneEvents: 0, progress: 0, createdAt: 10, formatVersion: 4,
+        }],
+      }),
+      execute: async () => ({
+        state: 'failed', kind: 'diverged', error: '共享前缀不一致（diverged）',
+        createdAt: 10, formatVersion: 4,
+      }),
+    },
+    persist: () => {},
+    configuration: () => ({ configured: true }),
+    intervalMs: 60_000,
+  })
+  const result = await controller.run({ manual: true })
+  const blocked = result.status.sessions.find((session) => session.sessionId === 'div')
+  assert.equal(blocked.relation, 'plan.history-diverged')
+  assert.equal(blocked.resolution, null)
+  assert.equal(blocked.execution.outcome, 'exec.blocked')
+  assert.deepEqual(blocked.lifecycle, { createdAt: 10, formatVersion: 4 })
+  controller.resolveBlocked('div', 'ignore', 10, 4)
+  let after = controller.snapshot().sessions.find((session) => session.sessionId === 'div')
+  assert.equal(after.relation, 'plan.history-diverged')
+  assert.equal(after.resolution, 'resolution.local-only')
+  controller.restoreBlocked('div', 10, 4)
+  after = controller.snapshot().sessions.find((session) => session.sessionId === 'div')
+  assert.equal(after.resolution, null)
 })
