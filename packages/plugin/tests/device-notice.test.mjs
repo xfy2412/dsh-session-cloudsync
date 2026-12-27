@@ -5,6 +5,7 @@ import {
   deviceChangeMessage,
   lastDeviceChangeDeviceId,
   prependDeviceChange,
+  resolveDeviceChangeNotice,
   shouldInjectDeviceNotice,
 } from '../src/device-notice.ts'
 
@@ -76,4 +77,41 @@ test('提示插到决策消息最前面', () => {
   assert.equal(next.messages[0], message)
   assert.equal(next.messages[1], decision.messages[0])
   assert.equal(decision.messages.length, 1, '不能修改原决策')
+})
+
+test('身份缺失时等待一次 refresh，拿到后本轮就注入', async () => {
+  let refreshCalls = 0
+  const notice = await resolveDeviceChangeNotice(
+    [],
+    () => undefined,
+    async () => {
+      refreshCalls += 1
+      return { deviceId: 'new-device', name: 'X2411' }
+    },
+    'get_env',
+  )
+  assert.equal(refreshCalls, 1)
+  assert.equal(notice?.source.deviceId, 'new-device')
+  assert.match(notice?.content[0].text ?? '', /用户的工作设备已切换到 X2411/u)
+})
+
+test('已有身份不 refresh；同设备不重复注入；refresh 失败/超时返回 undefined', async () => {
+  let refreshCalls = 0
+  const countedRefresh = async () => {
+    refreshCalls += 1
+    return { deviceId: 'other', name: 'other' }
+  }
+  const other = await resolveDeviceChangeNotice([], () => ({ deviceId: 'me', name: 'mine' }), countedRefresh, 'get_env')
+  assert.equal(other?.source.deviceId, 'me')
+  assert.equal(refreshCalls, 0)
+  const same = await resolveDeviceChangeNotice(
+    [noticeEvent('me')],
+    () => ({ deviceId: 'me', name: 'mine' }),
+    countedRefresh,
+    'get_env',
+  )
+  assert.equal(same, undefined)
+  assert.equal(refreshCalls, 0)
+  const failed = await resolveDeviceChangeNotice([], () => undefined, async () => undefined, 'get_env')
+  assert.equal(failed, undefined)
 })

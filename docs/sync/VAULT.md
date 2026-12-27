@@ -439,7 +439,8 @@ note_read   { id, history? } → {
   不影响 `sessionListMetadata.lastPromptAt`；
 - `deviceName` 优先取插件配置的 `deviceName`，为空时取 `/v2/me` 的 `device.label`；`deviceId` 取
   `/v2/me` 的 `device.deviceId`（服务端创建设备时分配，见 `packages/server/src/http.ts:236-245`）。
-  插件缓存这对身份（token/配置变化时失效）；取不到时这一轮跳过，下一轮再试，绝不阻塞 pre-step；
+  身份按 token/serverUrl 缓存到插件卸载，不设 TTL；token 变化时立即失效并预取一次 `/v2/me`。
+  pre-step 缺缓存时等待这次请求（受 `requestTimeoutMs` 约束），拿到就本轮注入，失败或超时才跳过；
 - 提示落盘后会随会话正常同步：这是"模型可见必须入日志"的必然结果，消息本身足够短，且同一设备连续会话
   不会重复注入。
 

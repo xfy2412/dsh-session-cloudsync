@@ -140,7 +140,8 @@ test('工具链：Go 使用 version 子命令，Java 使用 -version，g++ 名�
   assert.equal(facts.toolchain[2].version, '15.2.0')
 })
 
-test('设备身份：配置名优先，服务端 label 兜底；TTL 与 token 变化会让缓存失效', async () => {
+test('设备身份：配置名优先，服务端 label 兜底；无 TTL，只有 token 变化使缓存失效', async () => {
+  let clock = 0
   let token = 'token-a'
   let deviceName = ''
   const fetchImpl = fakeFetch({ value: { role: 'device', device: { deviceId: 'device-1', label: 'server-name', color: '#5b88ff' } } })
@@ -149,26 +150,35 @@ test('设备身份：配置名优先，服务端 label 兜底；TTL 与 token �
     token,
     deviceName,
     fetch: fetchImpl,
-  }))
+  }), { warn() {} }, () => clock)
   assert.equal(cache.snapshot(), undefined)
   assert.deepEqual(await cache.refresh(), { deviceId: 'device-1', name: 'server-name', color: '#5b88ff' })
   assert.deepEqual(cache.snapshot(), { deviceId: 'device-1', name: 'server-name', color: '#5b88ff' })
   assert.match(fetchImpl.calls[0].url, /\/v2\/me$/u)
   assert.equal(fetchImpl.calls[0].init.headers.authorization, 'Bearer token-a')
 
+  clock = 11 * 60 * 1000
+  assert.deepEqual(cache.snapshot(), { deviceId: 'device-1', name: 'server-name', color: '#5b88ff' }, '超过旧 TTL 仍有效')
+  assert.deepEqual(await cache.refresh(), { deviceId: 'device-1', name: 'server-name', color: '#5b88ff' })
+  assert.equal(fetchImpl.calls.length, 1, '有效缓存不会按时间重新请求')
+
   deviceName = 'custom-name'
   assert.deepEqual(await cache.refresh(), { deviceId: 'device-1', name: 'custom-name', color: '#5b88ff' })
+  assert.equal(fetchImpl.calls.length, 1, '改名只改展示，不需要重新请求')
 
   token = 'token-b'
   assert.equal(cache.snapshot(), undefined, 'token 变了旧身份作废')
   await cache.refresh()
   assert.equal(fetchImpl.calls.length, 2, '首次与换 token 各请求一次；改名不需要重新请求')
+  assert.equal(fetchImpl.calls[1].init.headers.authorization, 'Bearer token-b')
 })
 
-test('设备身份：TTL 过期后 snapshot 返回 undefined，refresh 失败保留旧值', async () => {
+test('设备身份：失效后 refresh 失败不缓存，并遵守重试退避', async () => {
   let clock = 0
   let fail = false
+  let calls = 0
   const fetchImpl = async () => {
+    calls += 1
     if (fail) throw new Error('offline')
     return { ok: true, status: 200, json: async () => ({ value: { role: 'device', device: { deviceId: 'd', label: 'n' } } }) }
   }
@@ -178,9 +188,38 @@ test('设备身份：TTL 过期后 snapshot 返回 undefined，refresh 失败保
   await cache.refresh()
   assert.deepEqual(cache.snapshot(), { deviceId: 'd', name: 'n' })
   fail = true
-  assert.deepEqual(await cache.refresh(), { deviceId: 'd', name: 'n' }, '失败时返回旧值')
-  clock = 11 * 60 * 1000
-  assert.equal(cache.snapshot(), undefined, 'TTL 过期')
+  cache.invalidate()
+  assert.equal(await cache.refresh(), undefined)
+  assert.equal(cache.snapshot(), undefined, '失效后失败不能保留旧值')
+  assert.equal(calls, 2)
+  fail = false
+  clock += 30_000
+  assert.equal(await cache.refresh(), undefined)
+  assert.equal(calls, 2, '失败后 60s 内不重试')
+  clock += 31_000
+  assert.deepEqual(await cache.refresh(), { deviceId: 'd', name: 'n' })
+  assert.equal(calls, 3)
+})
+
+test('设备身份：并发 refresh 共用一次 /v2/me 请求', async () => {
+  let calls = 0
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  const fetchImpl = async () => {
+    calls += 1
+    await gate
+    return { ok: true, status: 200, json: async () => ({ value: { role: 'device', device: { deviceId: 'd', label: 'n' } } }) }
+  }
+  const cache = new DeviceIdentityCache(() => ({
+    serverUrl: 'http://127.0.0.1:8787', token: 't', deviceName: '', fetch: fetchImpl,
+  }), { warn() {} })
+  const first = cache.refresh()
+  const second = cache.refresh()
+  release()
+  const [left, right] = await Promise.all([first, second])
+  assert.deepEqual(left, { deviceId: 'd', name: 'n' })
+  assert.deepEqual(right, left)
+  assert.equal(calls, 1)
 })
 
 test('设备身份：未配置地址/token 或响应不是设备身份时刷新为 undefined', async () => {

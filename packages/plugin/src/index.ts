@@ -30,7 +30,7 @@ import {
 import { DeviceIdentityCache, LocalEnvironment, sanitizeAuthoredToolchain, toolchainOverridesForCommands, resolveToolchainCommands, type EnvironmentFacts, type ShellServiceLike } from './device-info.ts'
 import { registerEnvTool, type ToolsServiceLike } from './env-tool.ts'
 import { registerToolchainTool, type ToolchainToolService } from './toolchain-tool.ts'
-import { deviceChangeMessage, prependDeviceChange, shouldInjectDeviceNotice, type SessionEventLike } from './device-notice.ts'
+import { prependDeviceChange, resolveDeviceChangeNotice, type SessionEventLike } from './device-notice.ts'
 import {
   correctCwd as correctSessionCwd,
   isSessionAlreadyOwned,
@@ -451,7 +451,7 @@ export function apply(ctx: Context, config: Config): void {
   const vaultFetch = trackedFetch('vault')
 
   /**
-   * `/v2/me` 身份缓存；设备切换提示与 `/v2/me` 读取共用，10 分钟 TTL。
+   * `/v2/me` 身份缓存；设备切换提示与 `/v2/me` 读取共用，缓存到显式失效/插件卸载。
    * 放在这里是为了让后面的 `refreshSecrets()` 能在 token 变化时让它失效。
    */
   const deviceIdentity = new DeviceIdentityCache(() => ({
@@ -554,8 +554,12 @@ export function apply(ctx: Context, config: Config): void {
       engineConfig.passphrase = envSyncPassphrase !== ''
         ? envSyncPassphrase
         : credentialPassphrase !== '' ? credentialPassphrase : configPassphrase
-      // 设备 id 跟着 token 走；token 变了必须重新读 /v2/me。
-      if (previousToken !== engineConfig.token) deviceIdentity.invalidate()
+      // 设备 id 跟着 token 走；token 变了立即作废旧身份并预取一次 /v2/me，
+      // 避免下一次 turn 先读到 undefined 再跳过提示。
+      if (previousToken !== engineConfig.token) {
+        deviceIdentity.invalidate()
+        if (engineConfig.token.trim() !== '' && serverUrl.trim() !== '') void deviceIdentity.refresh()
+      }
       tokenSource = envSyncToken !== ''
         ? 'env'
         : credentialToken !== ''
@@ -1577,23 +1581,23 @@ export function apply(ctx: Context, config: Config): void {
       header = snapshot.header
     }
     const decision = await next() as PreStepDecisionLike
-    return withDeviceChangeNotice(payload, await withNotesNotice(payload, decision))
+    return await withDeviceChangeNotice(payload, await withNotesNotice(payload, decision))
   })
 
   /**
    * 用户在这台设备继续会话时，把一条 `<device-change>` 提示放进本次 step。
    *
    * 只在真正有用户消息的 step、上一条提示不是本机时注入；消息由 loop 在步骤准入
-   * 时落成 `user/message`，在那之前不写日志、不产生同步事件。环境工具没注册、
-   * 设备身份还没读到时跳过（next turn 再试）。
+   * 时落成 `user/message`，在那之前不写日志、不产生同步事件。环境工具没注册时跳过；
+   * 设备身份不在缓存时先等待一次 `/v2/me`（受请求超时约束），拿到就本轮注入。
    * @param payload - pre-step 载荷。
    * @param decision - 下游 waterfall 的决策。
    * @returns 可能带提示的新决策。
    */
-  function withDeviceChangeNotice(
+  async function withDeviceChangeNotice(
     payload: PreStepPayloadLike,
     decision: PreStepDecisionLike,
-  ): PreStepDecisionLike {
+  ): Promise<PreStepDecisionLike> {
     if (decision.kind !== 'enter') return decision
     const toolName = envToolName
     if (toolName === undefined) return decision
@@ -1607,17 +1611,15 @@ export function apply(ctx: Context, config: Config): void {
         && (source as { readonly kind?: unknown }).kind === 'user'
     })
     if (!human) return decision
-    const identity = deviceIdentity.snapshot()
-    if (identity === undefined) {
-      void deviceIdentity.refresh()
-      return decision
-    }
     const events = typeof session.snapshotEvents === 'function' ? session.snapshotEvents() : undefined
-    if (events === undefined || !shouldInjectDeviceNotice(events, identity.deviceId)) return decision
-    return prependDeviceChange(
-      decision,
-      deviceChangeMessage({ deviceId: identity.deviceId, name: identity.name }, toolName),
+    if (events === undefined) return decision
+    const notice = await resolveDeviceChangeNotice(
+      events,
+      () => deviceIdentity.snapshot(),
+      () => deviceIdentity.refresh(),
+      toolName,
     )
+    return notice === undefined ? decision : prependDeviceChange(decision, notice)
   }
 
   /**
@@ -2513,7 +2515,7 @@ export function apply(ctx: Context, config: Config): void {
     await refreshSecrets()
     await deviceLease.ensure()
     await refreshBindings()
-    // 设备切换提示需要 deviceId；缓存 10 分钟，失败不阻塞同步。
+    // 设备切换提示需要 deviceId；按 token 缓存到失效，失败不阻塞同步。
     void deviceIdentity.refresh()
     const activeRun = controller.snapshot().running
     if (!activeRun) perf.begin(trigger ?? (manual ? 'manual' : 'auto'))

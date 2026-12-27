@@ -151,7 +151,6 @@ function readManifest(path: string): { readonly name?: unknown; readonly version
   }
 }
 
-const IDENTITY_TTL_MS = 10 * 60 * 1000
 const TOOLCHAIN_TTL_MS = 10 * 60 * 1000
 const TOOLCHAIN_TRANSIENT_RETRY_MS = 30 * 1000
 const PROBE_TIMEOUT_MS = 3_000
@@ -317,7 +316,7 @@ interface WarnLogger {
 /**
  * 缓存 `/v2/me` 的设备身份（`deviceId` + 显示名）。
  *
- * 身份随 token/服务端地址失效；TTL 内复用，避免每个 turn 都发请求。
+ * 身份随 token/服务端地址失效；同一份配置下缓存到插件卸载，避免每个 turn 都发请求。
  */
 export class DeviceIdentityCache {
   private cached: {
@@ -333,6 +332,10 @@ export class DeviceIdentityCache {
   private readonly now: () => number
   /** 上次失败尝试的时间；离线时不每轮都打日志/发请求。 */
   private failedAt: number | undefined
+  /** 同一 base/token 的并发 refresh 共用一次请求。 */
+  private refreshing: { readonly key: string; readonly promise: Promise<DeviceIdentity | undefined> } | undefined
+  /** invalidate 后让仍在途的旧请求结果失效，不能覆盖新 token 的缓存。 */
+  private generation = 0
 
   /**
    * @param source - 读取当前服务端/token/设备名的回调。
@@ -357,7 +360,6 @@ export class DeviceIdentityCache {
     if (this.cached === undefined) return undefined
     const source = this.source()
     if (this.cached.base !== source.serverUrl || this.cached.token !== source.token) return undefined
-    if (this.now() - this.cached.at > IDENTITY_TTL_MS) return undefined
     const configured = source.deviceName.trim()
     return {
       deviceId: this.cached.deviceId,
@@ -370,10 +372,12 @@ export class DeviceIdentityCache {
   invalidate(): void {
     this.cached = undefined
     this.failedAt = undefined
+    this.generation += 1
+    this.refreshing = undefined
   }
 
   /**
-   * 重新读取 `/v2/me`；失败时保留未过期的旧值并只告警。
+   * 重新读取 `/v2/me`；已有缓存时直接复用，失败只告警。
    * @returns 设备身份或 undefined。
    */
   async refresh(): Promise<DeviceIdentity | undefined> {
@@ -387,37 +391,50 @@ export class DeviceIdentityCache {
       this.cached = undefined
       return undefined
     }
+    const key = `${base}\u0000${source.token}`
+    if (this.refreshing?.key === key) return this.refreshing.promise
+    const generation = this.generation
     const fetchImpl = source.fetch ?? fetch
+    const promise = (async (): Promise<DeviceIdentity | undefined> => {
+      try {
+        const response = await fetchImpl(`${base}/v2/me`, {
+          method: 'GET',
+          headers: { authorization: `Bearer ${source.token}` },
+          signal: AbortSignal.timeout(source.requestTimeoutMs ?? 10_000),
+        })
+        if (!response.ok) throw new Error(`/v2/me 返回 ${response.status}`)
+        const body = await response.json() as { value?: { role?: unknown; device?: unknown } }
+        const device = body.value?.device
+        if (body.value?.role !== 'device' || device === null || typeof device !== 'object') {
+          throw new Error('/v2/me 不是设备身份')
+        }
+        const record = device as Record<string, unknown>
+        if (typeof record['deviceId'] !== 'string' || typeof record['label'] !== 'string') {
+          throw new Error('/v2/me 缺少 deviceId/label')
+        }
+        // invalidate 已把旧 token 的身份作废；旧请求即使晚到也不能覆盖新缓存。
+        if (generation !== this.generation) return this.snapshot()
+        const color = typeof record['color'] === 'string' && record['color'] !== '' ? record['color'] : undefined
+        this.cached = {
+          base,
+          token: source.token,
+          at: this.now(),
+          deviceId: record['deviceId'],
+          label: record['label'],
+          ...color === undefined ? {} : { color },
+        }
+        return this.snapshot()
+      } catch (error: unknown) {
+        if (generation === this.generation) this.failedAt = now
+        this.logger?.warn(`dsh-session-cloudsync: 读取本机设备身份失败：${error instanceof Error ? error.message : String(error)}`)
+        return this.snapshot()
+      }
+    })()
+    this.refreshing = { key, promise }
     try {
-      const response = await fetchImpl(`${base}/v2/me`, {
-        method: 'GET',
-        headers: { authorization: `Bearer ${source.token}` },
-        signal: AbortSignal.timeout(source.requestTimeoutMs ?? 10_000),
-      })
-      if (!response.ok) throw new Error(`/v2/me 返回 ${response.status}`)
-      const body = await response.json() as { value?: { role?: unknown; device?: unknown } }
-      const device = body.value?.device
-      if (body.value?.role !== 'device' || device === null || typeof device !== 'object') {
-        throw new Error('/v2/me 不是设备身份')
-      }
-      const record = device as Record<string, unknown>
-      if (typeof record['deviceId'] !== 'string' || typeof record['label'] !== 'string') {
-        throw new Error('/v2/me 缺少 deviceId/label')
-      }
-      const color = typeof record['color'] === 'string' && record['color'] !== '' ? record['color'] : undefined
-      this.cached = {
-        base,
-        token: source.token,
-        at: this.now(),
-        deviceId: record['deviceId'],
-        label: record['label'],
-        ...color === undefined ? {} : { color },
-      }
-      return this.snapshot()
-    } catch (error: unknown) {
-      this.failedAt = now
-      this.logger?.warn(`dsh-session-cloudsync: 读取本机设备身份失败：${error instanceof Error ? error.message : String(error)}`)
-      return this.snapshot()
+      return await promise
+    } finally {
+      if (this.refreshing?.promise === promise) this.refreshing = undefined
     }
   }
 }

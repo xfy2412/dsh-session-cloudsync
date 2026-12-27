@@ -102,6 +102,29 @@ export function shouldInjectDeviceNotice(events: readonly SessionEventLike[], de
 }
 
 /**
+ * 解析本轮要不要注入设备切换提示。
+ *
+ * 身份缓存只在启动/失效后的首次需要时请求 `/v2/me`；这里等待这次请求
+ * （受它自身的请求超时约束），避免启动首轮或 token 刚变更时跳过提示。
+ * @param events - 会话日志。
+ * @param snapshot - 同步读取当前身份缓存。
+ * @param refresh - 缓存缺失时发起的身份请求。
+ * @param toolName - 本机环境工具名。
+ * @returns 需要注入的提示；不需要或身份不可用时 undefined。
+ */
+export async function resolveDeviceChangeNotice(
+  events: readonly SessionEventLike[],
+  snapshot: () => { readonly deviceId: string; readonly name: string } | undefined,
+  refresh: () => Promise<{ readonly deviceId: string; readonly name: string } | undefined>,
+  toolName: string,
+): Promise<DeviceChangeMessage | undefined> {
+  let identity = snapshot()
+  if (identity === undefined) identity = await refresh()
+  if (identity === undefined || !shouldInjectDeviceNotice(events, identity.deviceId)) return undefined
+  return deviceChangeMessage(identity, toolName)
+}
+
+/**
  * 把提示插到决策消息最前面（排在用户消息之前）。
  * @param decision - 下游返回的 `enter` 决策。
  * @param message - 提示消息。
