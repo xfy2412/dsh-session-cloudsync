@@ -798,6 +798,45 @@ async function importSession(request) {
         db.close()
       }
     },
+    clearScenarioRemoteSessions: async () => {
+      if (sync.mode !== 'local') return
+      const dbFile = join(syncDataDir, 'db.sqlite')
+      if (!existsSync(dbFile)) return
+      const { DatabaseSync } = await import('node:sqlite')
+      const db = new DatabaseSync(dbFile)
+      try {
+        // 只清理控制台场景生成的测试会话；真实用户会话/设备台账不动。
+        for (const table of ['append_requests', 'tombstones', 'session_resets', 'session_events', 'sessions']) {
+          db.prepare(`DELETE FROM ${table} WHERE session_id LIKE 'session-scn-%'`).run()
+        }
+      } finally {
+        db.close()
+      }
+    },
+    getActiveSyncLease: async (sideId) => {
+      if (sync.mode !== 'local' || sync.credentials === undefined) return undefined
+      const credential = sync.credentials.tokens?.[sideId]
+      if (credential === undefined) return undefined
+      const dbFile = join(syncDataDir, 'db.sqlite')
+      if (!existsSync(dbFile)) return undefined
+      const { DatabaseSync } = await import('node:sqlite')
+      const db = new DatabaseSync(dbFile)
+      try {
+        const row = db.prepare(
+          `SELECT device_id, client_id, lease_until FROM leases WHERE dataset = 'default' AND resource = 'sync'`,
+        ).get()
+        if (row === undefined
+          || String(row.device_id) !== credential.deviceId
+          || Number(row.lease_until) <= Date.now()) return undefined
+        return {
+          token: credential.token,
+          clientId: String(row.client_id),
+          leaseUntil: Number(row.lease_until),
+        }
+      } finally {
+        db.close()
+      }
+    },
     stopSide,
     prepareSide,
     startSide,

@@ -1383,6 +1383,8 @@ export function apply(ctx: Context, config: Config): void {
   }
 
   const autoUploadRoots = new Set<string>()
+  /** 上次自动加入上传名单失败的错误文本；同错不每轮刷屏。 */
+  let lastAutoUploadError: string | undefined
 
   /** 读取 dsh-settings；不存在时返回 undefined，不把设置页当成硬依赖。 */
   const settingsService = (): SettingsLike | undefined => {
@@ -1494,6 +1496,7 @@ export function apply(ctx: Context, config: Config): void {
           refreshConfig()
         }
         autoUploadRoots.clear()
+        lastAutoUploadError = undefined
         return
       } catch (error: unknown) {
         lastError = error
@@ -1501,7 +1504,14 @@ export function apply(ctx: Context, config: Config): void {
         if (!/changed since it was read/u.test(message)) break
       }
     }
-    logger.warn(`dsh-session-cloudsync: 自动加入上传名单失败：${lastError instanceof Error ? lastError.message : String(lastError)}`)
+    const message = lastError instanceof Error ? lastError.message : String(lastError)
+    // 配置被 home patch/命令行覆盖时 mutate 永远失败，名单留在集合里会每轮重试；
+    // 非冲突错误清空本批，冲突重试耗尽则保留到下一轮。告警按错误文本去重。
+    if (!/changed since it was read/u.test(message)) autoUploadRoots.clear()
+    if (message !== lastAutoUploadError) {
+      lastAutoUploadError = message
+      logger.warn(`dsh-session-cloudsync: 自动加入上传名单失败：${message}`)
+    }
   }
   let taskRunner: TaskRunner | undefined
   const controller = new SyncController({

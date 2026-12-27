@@ -425,7 +425,7 @@
         <span><b>DSH B</b><small>写入 B 的默认工作区。</small></span>
       </label>
     </div>
-    <p class="hint">大会话读写性能场景只写入所选侧；多会话拉取场景会重置目标侧临时环境、向 console 本地同步服务端写种子并启动自动同步，且只能选择一个目标侧。</p>
+    <p class="hint">大会话读写性能场景只写入所选侧；多会话拉取场景会重置目标侧临时环境，先让开机同步追平基线，再追加大量远端事件并留给手动触发拉取；且只能选择一个目标侧。</p>
     <div class="clean-actions">
       <button value="cancel">取消</button>
       <button type="button" class="primary" id="import-confirm">导入</button>
@@ -473,7 +473,7 @@ const sideIds = ['a', 'b']
 const logs = { a: [], b: [] }
 const filter = { a: '', b: '' }
 const paused = { a: false, b: false }
-const state = { sides: new Map(), consolePort: 3092, sync: undefined, importTrace: undefined, sessionScenarios: [], lastImportNotice: '' }
+const state = { sides: new Map(), consolePort: 3092, sync: undefined, importTrace: undefined, sessionScenarios: [], lastImportNotice: '', importBusy: false }
 const renderQueued = { a: false, b: false }
 const $ = (id) => document.getElementById(id)
 
@@ -600,7 +600,7 @@ function updateImportScenarioHint() {
   $('import-scenario-desc').textContent = scenario === undefined
     ? ''
     : scenario.description + (scenario.available ? '' : `（${scenario.reason || '尚未实现'}）`)
-  $('import-confirm').disabled = scenario === undefined || scenario.available !== true
+  $('import-confirm').disabled = state.importBusy || scenario === undefined || scenario.available !== true
 }
 
 /** 更新日志条数，保留当前过滤条件。 */
@@ -957,27 +957,59 @@ function bindActions() {
     }
     const scenarioId = $('import-scenario').value
     const old = button.textContent
+    state.importBusy = true
     button.disabled = true
     button.textContent = '生成并导入…'
+    let importDone = false
+    const initialUrl = state.sides.get(selected[0])?.url ?? null
+    // 多会话场景的后端准备要追加大量远端事件并等缓存过期；页面 URL 就绪后就
+    // 先关闭弹窗，让实例自动打开，场景准备结果由顶栏在 API 返回后更新。
+    const closeWhenPageReady = (async () => {
+      if (scenarioId === 'benchmark-large' || selected.length !== 1) return
+      const deadline = Date.now() + 90_000
+      while (!importDone) {
+        await refresh()
+        const side = state.sides.get(selected[0])
+        if (side?.url && side.url !== initialUrl) {
+          if (!importDone) {
+            state.lastImportNotice = '目标实例页面已就绪，正在准备远端增量…'
+            $('global-state').textContent = state.lastImportNotice
+            $('import-dialog').close()
+          }
+          return
+        }
+        if (Date.now() > deadline) return
+        await new Promise((resolve) => setTimeout(resolve, 250))
+      }
+    })()
     try {
       const result = await api('/api/import-session', {
         method: 'POST',
         body: JSON.stringify({ scenarioId, sides: selected }),
       })
+      importDone = true
       const assertions = Array.isArray(result.assertions) ? result.assertions : []
-      state.lastImportNotice = assertions.length === 0
-        ? '会话已导入'
-        : `会话已导入，断言 ${assertions.filter((item) => item.ok).length}/${assertions.length} 通过`
+      const assertionNote = assertions.length === 0
+        ? ''
+        : `，基线断言 ${assertions.filter((item) => item.ok).length}/${assertions.length} 通过`
+      state.lastImportNotice = result.manualSyncRequired === true
+        ? `场景已准备完成，请手动触发同步${assertionNote}`
+        : assertions.length === 0
+          ? '会话已导入'
+          : `会话已导入，断言 ${assertions.filter((item) => item.ok).length}/${assertions.length} 通过`
       $('import-dialog').close()
       await refresh()
       $('global-state').textContent = state.lastImportNotice
     } catch (error) {
+      importDone = true
       state.lastImportNotice = `导入失败：${error.message}`
       $('global-state').textContent = state.lastImportNotice
     } finally {
-      button.disabled = false
+      state.importBusy = false
       button.textContent = old
+      updateImportScenarioHint()
     }
+    void closeWhenPageReady
   })
   $('clean-open').addEventListener('click', () => {
     document.querySelectorAll('[data-clean]').forEach((input) => { input.checked = false })

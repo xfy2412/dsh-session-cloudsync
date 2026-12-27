@@ -1,6 +1,6 @@
 # 双实例控制台：会话场景夹具设计
 
-> 状态：2026-12-26。已实现场景框架、`/api/import-session`、UI 场景选择、`benchmark-large`，以及多会话的 `remote-ahead-pull` / `local-missing-pull` 夹具与 receipt 收敛断言；`write-owned-multi`、完整 hold/release 时序断言待实现。
+> 状态：2026-12-27。已实现场景框架、`/api/import-session`、UI 场景选择、`benchmark-large`，以及多会话 `remote-ahead-pull` / `local-missing-pull` 的两阶段准备态（先完成开机基线同步，再追加大量远端事件，等待摘要缓存过期后交给用户手动触发，不自动拉取）；`write-owned-multi`、完整 hold/release 时序断言待实现。
 > 目标：把现有“导入大会话”升级为“导入会话（场景夹具）”，用于验证同步状态、hold/释放、队列优先级和 composer 保护；原 `Benchmark 69k` 保留为大会话读写性能场景。
 
 ## 1. 为什么需要场景
@@ -77,6 +77,8 @@
 
 **必须包含多个会触发任务的 pull 会话**，否则无法测试“规划完成立即全部 hold”和“完成后对应任务立即释放”。
 
+> 实现为两阶段准备态：阶段 1 的 `localEvents < baselineEvents` 让开机自动同步先追平小幅基线并写 receipt；阶段 2 在目标侧运行中用其当前同步租约追加到大量事件（11906 / 7914 / 4986），插件 `autoSync=false`，等待 15s 远端摘要缓存过期后返回 `manualSyncRequired: true`。自动断言只检查基线 receipt；后续 hold/release 由用户手动触发观察。
+
 同一侧（例如 B）准备三个本地已存在、远端领先的会话：
 
 | 会话 | 本地 | 远端 | 作用 |
@@ -106,6 +108,8 @@
 准备多个仅在服务端存在、本地不存在的会话：
 
 - `missing-large`、`missing-medium`、`missing-small`。
+
+> 实现为两阶段准备态：目标侧先空启动，等插件开机同步完成/页面就绪后，再用目标侧当前租约写入 3 个远端-only 大版本（11906 / 7914 / 4986），等待 15s 缓存过期后返回 `manualSyncRequired: true`，不自动拉取。
 
 断言：
 
