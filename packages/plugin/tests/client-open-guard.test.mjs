@@ -1,10 +1,7 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import vm from 'node:vm'
-
-const CLIENT_PATH = fileURLToPath(new URL('../client/index.js', import.meta.url))
+import { installClientLoader } from './helpers/client-loader.mjs'
 
 /** 造一个足够让客户端 apply 跑起来的 React 替身。 */
 const React = {
@@ -16,6 +13,7 @@ const React = {
 }
 
 test('客户端 openSession guard：拦冷危险会话、放行 live/安全/未知目标，dispose 还原', async () => {
+  for (const legacy of [false, true]) {
   const status = {
     schemaVersion: 3,
     statusVersion: 1,
@@ -96,11 +94,6 @@ test('客户端 openSession guard：拦冷危险会话、放行 live/安全/未�
   const sandbox = {
     console,
     document,
-    window: {
-      __ModuleLoader__: {
-        load(config) { loaded = config },
-      },
-    },
     fetch: async (url) => {
       const path = String(url)
       if (path.endsWith('/status')) {
@@ -124,12 +117,8 @@ test('客户端 openSession guard：拦冷危险会话、放行 live/安全/未�
   }
   sandbox.globalThis = sandbox
   vm.createContext(sandbox)
-  vm.runInContext(readFileSync(CLIENT_PATH, 'utf8'), sandbox, { filename: CLIENT_PATH })
-  assert.ok(loaded)
-  loaded.factory((name) => {
-    if (name === 'react') return React
-    throw new Error(`unexpected require ${name}`)
-  }).apply(ctx)
+  const loader = installClientLoader(sandbox, { legacy, react: React })
+  await loader.apply(ctx)
 
   await new Promise((resolve) => setTimeout(resolve, 20))
   assert.notEqual(workspace.openSession, originalOpenSession)
@@ -161,4 +150,5 @@ test('客户端 openSession guard：拦冷危险会话、放行 live/安全/未�
   assert.equal(workspace.openSession, originalOpenSession)
   workspace.openSession('cold-danger')
   assert.equal(calls.length, 6)
+  }
 })
