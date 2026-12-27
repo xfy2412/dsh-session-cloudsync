@@ -66,12 +66,22 @@ DEV_CONSOLE_SYNC=off pnpm dev:panel
 
 外部模式必须同时提供 A/B token 和 passphrase；缺少时控制台会在状态里报错，不会启动实例。
 
-## 导入大会话
+## 导入会话
 
-面板顶部有 **导入大会话**：
+> 入口已改为“导入会话（场景夹具）”，当前已接入场景框架、`benchmark-large`，
+> 以及多会话的 `remote-ahead-pull` / `local-missing-pull`；设计见
+> [SCENARIOS.md](SCENARIOS.md)。
 
-- 默认勾选 **DSH A**，把 `tests/fixtures/shapes/b0e-69587.trace.json` 生成的
+面板顶部有 **导入会话**，选择场景后执行：
+
+- `benchmark-large`（大会话读写性能）默认勾选 **DSH A**，把 `tests/fixtures/shapes/b0e-69587.trace.json` 生成的
   约 69,587 事件 / 52 MB 合成会话导入 A 的默认工作区；
+- `remote-ahead-pull`：重置目标侧，导入 3 个本地旧副本并向本地同步服务端推送较新的远端种子，
+  启动后断言 3 个 receipt 都追平到各自远端末端；
+- `local-missing-pull`：重置目标侧，推送 3 个远端-only 会话并启动目标侧自动同步，
+  断言 3 个会话都创建成功并追平；
+- 多会话场景要求：选择且只选择一个目标侧，并使用 console 本地同步服务端；
+  setup 会停止 A/B 两侧并清理本地开发服务端的 sync 租约，种子推送使用独立的 `console-seed` 设备 token。
 - 导入会停止正在运行的实例、写会话 artifact 和 `workspace.json`，然后重启；
 - 会话正文是合成占位文本，不含真实内容；导入后侧栏显示 `Benchmark 69k`，可正常加载历史；
 - 插件默认不勾选任何会话，导入后需要在 DSH 的同步设置里显式勾选它才会上传；

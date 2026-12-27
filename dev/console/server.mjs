@@ -18,6 +18,7 @@ import { createServer } from 'node:http'
 import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { startFakeAi } from './fake-ai.mjs'
+import { runScenario, scenarioList } from './scenarios.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const repoRoot = resolve(here, '..', '..')
@@ -129,6 +130,7 @@ function makeSide(id, label, port) {
     port,
     home: join(tempRoot, id, 'home'),
     documents: join(tempRoot, id, 'documents'),
+    scenarioPatch: join(tempRoot, id, 'scenario-overlay.json'),
     child: null,
     url: null,
     status: 'idle',
@@ -355,6 +357,10 @@ async function ensureSyncCredentials() {
       const minted = await mintSyncToken(`console-${side.id}`)
       current.tokens[side.id] = minted
     }
+  }
+  // 场景夹具专用设备：只由控制台种子推送使用，不和 A/B 插件争租约。
+  if (typeof current.tokens.seed?.token !== 'string' || current.tokens.seed.token === '') {
+    current.tokens.seed = await mintSyncToken('console-seed')
   }
   writeSyncCredentials(current)
   sync.credentials = current
@@ -702,6 +708,7 @@ async function importLargeSession(request) {
     const wasRunning = side.child !== null && side.child.exitCode === null
     if (wasRunning) await stopSide(side)
     try {
+      clearPluginConfig(side)
       await prepareSide(side)
       const cwd = join(side.documents, 'deepseek-harness', 'default-workspace')
       const result = importBenchSession({
@@ -734,6 +741,73 @@ async function importLargeSession(request) {
     }
   }
   return { imported }
+}
+
+/** 删除临时 profile 的场景插件配置 patch。 */
+function clearPluginConfig(side) {
+  rmSync(side.scenarioPatch, { force: true })
+}
+
+/** 写入临时 profile 的场景插件配置 patch（JSON 也是合法 YAML）。 */
+function setPluginConfig(side, config) {
+  mkdirSync(dirname(side.scenarioPatch), { recursive: true })
+  writeFileSync(side.scenarioPatch, JSON.stringify([{ id: 'session-cloudsync', config }], null, 2))
+}
+
+/** 重置一侧的临时 home/documents，用于可重复的场景夹具。 */
+async function resetSideForScenario(side) {
+  if (side.child !== null && side.child.exitCode === null) await stopSide(side)
+  clearPluginConfig(side)
+  rmSync(side.home, { recursive: true, force: true })
+  rmSync(side.documents, { recursive: true, force: true })
+  side.logs = []
+  side.url = null
+  side.status = 'idle'
+  side.setup = 'unknown'
+  await prepareSide(side)
+}
+
+/** 按场景导入会话夹具。 */
+async function importSession(request) {
+  const scenarioId = typeof request?.scenarioId === 'string' && request.scenarioId !== ''
+    ? request.scenarioId
+    : 'benchmark-large'
+  const selectedSides = Array.isArray(request?.sides) ? request.sides : []
+  const result = await runScenario(scenarioId, { sides: selectedSides }, {
+    importLargeSession,
+    syncMode: sync.mode,
+    ensureSync,
+    getSyncInfo: () => ({
+      url: sync.url,
+      passphrase: sync.credentials?.passphrase,
+      tokens: sync.credentials?.tokens,
+    }),
+    getSide: (id) => sides.get(id),
+    stopAllSides: async () => {
+      await Promise.all([...sides.values()].map((side) => stopSide(side)))
+    },
+    clearLocalSyncLease: async () => {
+      if (sync.mode !== 'local') return
+      const dbFile = join(syncDataDir, 'db.sqlite')
+      if (!existsSync(dbFile)) return
+      const { DatabaseSync } = await import('node:sqlite')
+      const db = new DatabaseSync(dbFile)
+      try {
+        db.prepare(`DELETE FROM leases WHERE dataset = 'default' AND resource = 'sync'`).run()
+      } finally {
+        db.close()
+      }
+    },
+    stopSide,
+    prepareSide,
+    startSide,
+    resetSideForScenario,
+    setPluginConfig,
+    clearPluginConfig,
+    appendLog,
+    getTrace: () => JSON.parse(readFileSync(benchTracePath, 'utf8')),
+  })
+  return { scenarioId, ...result, assertions: result.assertions ?? [] }
 }
 
 /** 追加一个 host 子进程的数据块，按行切分。 */
@@ -911,6 +985,7 @@ async function startSide(side) {
 
   const args = ['--port', String(side.port), '--home', side.home, '--documents', side.documents]
   if (fakeAi !== undefined) args.push('--patch', fakeAiOverlay)
+  if (existsSync(side.scenarioPatch)) args.push('--patch', side.scenarioPatch)
   if (credentials !== undefined) args.push('--credentials', credentials)
   const child = spawn(process.execPath, [devDsh, ...args], {
     cwd: repoRoot,
@@ -1044,6 +1119,7 @@ function state() {
       available: existsSync(benchTracePath),
       path: benchTracePath,
     },
+    sessionScenarios: scenarioList(),
     fakeAi: fakeAi === undefined
       ? { enabled: false }
       : { enabled: true, url: fakeAi.url },
@@ -1211,9 +1287,11 @@ const server = createServer(async (req, res) => {
       json(res, 200, { ok: true, removed, state: state() })
       return
     }
-    if (req.method === 'POST' && pathname === '/api/import-large') {
+    if (req.method === 'POST' && (pathname === '/api/import-session' || pathname === '/api/import-large')) {
       const body = await readBody(req)
-      const result = await importLargeSession(body)
+      const result = await importSession(pathname === '/api/import-large'
+        ? { ...body, scenarioId: body?.scenarioId ?? 'benchmark-large' }
+        : body)
       json(res, 200, { ok: true, ...result, state: state() })
       return
     }
