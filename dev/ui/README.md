@@ -2,6 +2,11 @@
 
 独立的静态页，用来在改宿主插件之前把设置页、首启向导和同步气泡的样子调好。打开 `index.html` 即可，不需要构建，也不连接任何服务端。
 
+当前目录有两份原型：
+
+- `index.html`：原有设置页、首启向导与旧版上下双条气泡原型（下文介绍）；
+- [bubble-cards.html](bubble-cards.html)：2026-12-27 的**逐会话卡片进度条**新方案，用来替换旧版多段下载器进度条，见文末。
+
 动效约定见 [docs/UI-GUIDELINES.md](../../docs/ui/UI-GUIDELINES.md)：状态变化才动、只动 transform/opacity/grid-template-rows、支持 `prefers-reduced-motion`。
 
 - 顶部工具条切换三个视图：**设置页**、**首启**、**同步气泡**；
@@ -71,6 +76,27 @@
 | 首启/气泡 | `shell.overlay`（list slot，可点击穿透，条目内再开 pointer events） |
 
 设置页的命名空间来自 `cordis.patch.yml` 里插入的 row id `session-cloudsync`；如果将来改 row id，这里和 `ctx.remote.settings.update` 的 ns 要一起改。
+
+## 逐会话卡片进度条原型（bubble-cards.html）
+
+独立静态页，不覆盖 `index.html` 的旧多段条原型。打开 `bubble-cards.html` 可直接预览：
+
+- 每个会话一张底卡，填充即进度：
+  - 只有上传/下载按方向填充（↑ 向右、↓ 向左）并显示百分比；
+  - 其余运行阶段满填充，靠颜色/纹理区分阶段，避免方向切换时闪烁；
+- 阶段纹理：
+  - 读取/写入/落盘：白色扫光（方向跟任务流向）；
+  - 加密：紫色点阵；
+  - 校验：青绿色网格；
+  - 上传/下载：蓝色传输条纹；
+  - 预热/挂载：琥珀色收尾；
+  - 完成：绿色；
+  - 失败/等待/写句柄被占用：红色/无填充虚线卡片；
+- 顶部只有整轮汇总计数/细线，不再画多段下载器条；
+- 交互：6 组状态预设（逐会话队列、全状态样例、全量上传、全量下载、等待与异常、全部完成）；
+- 点击任意会话行切换下一阶段；`自动推进` 按队列逐个会话运行；`0.25× 慢放` 查看动画；支持 `prefers-reduced-motion`。
+
+对应文件拆分计划见 [docs/plans/0.1.x/FILE-SPLIT.md](../../docs/plans/0.1.x/FILE-SPLIT.md)。
 
 ## 注意
 

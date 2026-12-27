@@ -1,0 +1,845 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DSH 同步气泡 · 逐会话进度条原型</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --slow: 1;
+    --bg: #0b0d10;
+    --panel: #16181d;
+    --panel-2: #1b1e24;
+    --line: rgba(255, 255, 255, .075);
+    --line-strong: rgba(255, 255, 255, .13);
+    --text: #edf1f8;
+    --muted: #8d97a8;
+    --faint: #616b7b;
+    --blue: #5b9cff;
+    --cyan: #58bfff;
+    --teal: #4dd0c8;
+    --amber: #f0b64a;
+    --green: #30d17c;
+    --red: #f16a6a;
+    --purple: #a78bfa;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    min-height: 100vh;
+    background:
+      radial-gradient(900px 520px at 22% 8%, rgba(55, 88, 155, .16), transparent 65%),
+      radial-gradient(700px 500px at 92% 92%, rgba(42, 118, 112, .10), transparent 65%),
+      var(--bg);
+    color: var(--text);
+    font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+    font-size: 13px;
+    -webkit-font-smoothing: antialiased;
+  }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  .page {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 304px;
+    gap: 30px;
+    max-width: 1180px;
+    min-height: 100vh;
+    margin: 0 auto;
+    padding: 34px 30px;
+    align-items: start;
+  }
+  .preview {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 22px;
+    padding-top: 6px;
+  }
+  .preview-title {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    color: var(--muted);
+    font-size: 11px;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+    align-self: stretch;
+    padding-left: 4px;
+  }
+  .preview-title::before {
+    content: "";
+    width: 6px; height: 6px; border-radius: 50%;
+    background: var(--green);
+    box-shadow: 0 0 10px rgba(48, 209, 124, .45);
+  }
+  .mock-app {
+    width: 100%;
+    max-width: 690px;
+    min-height: 660px;
+    border-radius: 20px;
+    border: 1px solid rgba(255,255,255,.06);
+    background:
+      linear-gradient(180deg, rgba(255,255,255,.025), transparent 25%),
+      #111318;
+    box-shadow: 0 28px 80px rgba(0,0,0,.35);
+    overflow: hidden;
+    position: relative;
+  }
+  .mock-chrome {
+    height: 38px;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 0 16px;
+    border-bottom: 1px solid rgba(255,255,255,.045);
+    background: rgba(255,255,255,.018);
+  }
+  .mock-chrome i { width: 8px; height: 8px; border-radius: 50%; background: rgba(255,255,255,.12); }
+  .mock-chrome .mock-title { margin-left: 8px; font-size: 10.5px; color: var(--faint); letter-spacing: .04em; }
+  .mock-body {
+    display: grid;
+    grid-template-columns: 138px 1fr;
+    min-height: 620px;
+  }
+  .mock-side {
+    border-right: 1px solid rgba(255,255,255,.04);
+    padding: 18px 12px;
+    background: rgba(255,255,255,.012);
+  }
+  .mock-side b { display: block; height: 8px; border-radius: 99px; background: rgba(255,255,255,.06); margin: 0 0 11px; }
+  .mock-side b:nth-child(1) { width: 76%; background: rgba(91,156,255,.18); }
+  .mock-side b:nth-child(2) { width: 91%; }
+  .mock-side b:nth-child(3) { width: 62%; }
+  .mock-side b:nth-child(4) { width: 84%; margin-top: 27px; }
+  .mock-side b:nth-child(5) { width: 54%; }
+  .mock-side b:nth-child(6) { width: 71%; }
+  .mock-side b:nth-child(7) { width: 45%; margin-top: 27px; }
+  .mock-side b:nth-child(8) { width: 80%; }
+  .mock-main { padding: 22px 20px; position: relative; }
+  .mock-ghost {
+    width: 68%; height: 9px; border-radius: 999px; background: rgba(255,255,255,.035); margin-bottom: 13px;
+  }
+  .mock-ghost.short { width: 43%; margin-bottom: 29px; }
+  .mock-line {
+    height: 9px; border-radius: 99px; background: rgba(255,255,255,.03); margin-bottom: 12px;
+  }
+  .mock-line:nth-child(4) { width: 88%; }
+  .mock-line:nth-child(5) { width: 69%; }
+  .mock-line:nth-child(6) { width: 77%; }
+
+  /* ── bubble ── */
+  .bubble {
+    width: min(578px, calc(100% - 38px));
+    position: absolute;
+    top: 54px;
+    left: 50%;
+    transform: translateX(-50%);
+    border-radius: 17px;
+    border: 1px solid var(--line-strong);
+    background:
+      linear-gradient(180deg, rgba(255,255,255,.048), transparent 18%),
+      rgba(23, 25, 30, .97);
+    box-shadow: 0 22px 55px rgba(0,0,0,.48), 0 2px 0 rgba(255,255,255,.025) inset;
+    backdrop-filter: blur(20px);
+    overflow: hidden;
+  }
+  .bubble-head {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    padding: 14px 14px 10px;
+  }
+  .cloud {
+    width: 31px; height: 31px; flex: 0 0 auto;
+    display: grid; place-items: center;
+    color: #b8c8e6;
+    border-radius: 10px;
+    background: rgba(91,156,255,.09);
+    border: 1px solid rgba(120,160,255,.14);
+  }
+  .cloud svg { width: 20px; height: 20px; }
+  .titles { min-width: 0; flex: 1 1 auto; }
+  .titles strong { display: block; font-size: 13.5px; font-weight: 600; letter-spacing: .01em; }
+  .titles span { display: block; margin-top: 2px; color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .head-count { display: flex; align-items: baseline; gap: 2px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .head-count b { color: var(--text); font-weight: 600; font-size: 14px; }
+  .chev {
+    width: 24px; height: 24px; padding: 0; border: 0; border-radius: 7px; background: transparent;
+    color: var(--muted); display: grid; place-items: center; transform: rotate(180deg); font-size: 12px;
+  }
+  .chev:hover { background: rgba(255,255,255,.06); color: var(--text); }
+  .aggregate {
+    height: 2px; margin: 0 14px 11px; border-radius: 99px; overflow: hidden;
+    background: rgba(255,255,255,.055);
+    display: none;
+  }
+  .aggregate.on { display: block; }
+  .aggregate > i {
+    display: block; height: 100%; width: var(--agg, 0%); border-radius: inherit;
+    background: linear-gradient(90deg, rgba(91,156,255,.8), rgba(88,191,255,.85));
+    transition: width .35s linear;
+  }
+  .rows { padding: 0 10px 10px; display: flex; flex-direction: column; gap: 7px; }
+  .row {
+    --p: 0;
+    --dir: 1;
+    position: relative;
+    height: 38px;
+    flex: 0 0 auto;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    background: rgba(255,255,255,.032);
+    overflow: hidden;
+    cursor: pointer;
+    transition: border-color .2s, background-color .2s, box-shadow .2s;
+    outline: none;
+  }
+  .row:hover, .row:focus-visible { border-color: rgba(255,255,255,.16); }
+  .row[data-direction="pull"] { --dir: -1; }
+  .row-fill {
+    position: absolute;
+    top: 0; bottom: 0; left: 0;
+    width: calc(var(--p) * 100%);
+    z-index: 0;
+    border-radius: inherit;
+    transition: width .28s linear, background-color .22s, opacity .22s;
+    overflow: hidden;
+  }
+  .row[data-direction="pull"] .row-fill { left: auto; right: 0; }
+  /* 只有上传/下载用方向性进度填充；其余阶段满填充，避免方向切换时视觉跳变。 */
+  .row[data-stage="reading"] .row-fill,
+  .row[data-stage="sealing"] .row-fill,
+  .row[data-stage="verifying"] .row-fill,
+  .row[data-stage="committing"] .row-fill,
+  .row[data-stage="applying"] .row-fill,
+  .row[data-stage="flushing"] .row-fill,
+  .row[data-stage="projecting"] .row-fill,
+  .row[data-stage="attaching"] .row-fill { width: 100%; }
+  .row-beam {
+    position: absolute;
+    top: 0; bottom: 0;
+    left: 0;
+    width: 44%;
+    z-index: 1;
+    pointer-events: none;
+    display: none;
+    background: linear-gradient(90deg, transparent, rgba(255,255,255,.19), transparent);
+    transform: skewX(-16deg);
+    opacity: .9;
+  }
+  .row[data-direction="pull"] .row-beam { --dir: -1; }
+  .row-content {
+    position: relative;
+    z-index: 2;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 11px;
+  }
+  .arrow {
+    width: 16px; flex: 0 0 auto; text-align: center;
+    color: var(--muted); font-weight: 700; font-size: 13px;
+    transition: color .2s;
+  }
+  .row[data-direction="pull"] .arrow { color: #9db9ff; }
+  .row[data-direction="push"] .arrow { color: #d3b379; }
+  .row-title {
+    flex: 1 1 auto; min-width: 0; color: #e6ebf4; font-size: 12px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .row-stage {
+    flex: 0 0 auto; min-width: 42px; text-align: right; color: #aab6c8;
+    font-size: 11px; letter-spacing: .01em; white-space: nowrap;
+  }
+  .row-count {
+    flex: 0 0 auto; width: 38px; text-align: right; color: #c8d4e7;
+    font-size: 10.5px; font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
+
+  /* queued / waiting */
+  .row[data-stage="queued"] { background: rgba(255,255,255,.023); border-color: rgba(255,255,255,.055); opacity: .86; }
+  .row[data-stage="queued"] .row-fill { display: none; }
+  .row[data-stage="queued"] .row-title { color: #b8c0cd; }
+  .row[data-stage="queued"] .row-stage { color: var(--faint); }
+  .row[data-stage="queued"] .row-count { color: transparent; }
+  .row[data-stage="queued"] .arrow { color: var(--faint); }
+  .row[data-stage^="waiting"] { border-style: dashed; border-color: rgba(240,182,74,.27); background: rgba(240,182,74,.035); opacity: .95; }
+  .row[data-stage^="waiting"] .row-fill { display: none; }
+  .row[data-stage^="waiting"] .row-stage { color: #d9b878; min-width: 86px; }
+  .row[data-stage^="waiting"] .row-count { color: transparent; }
+  .row[data-stage^="waiting"] .arrow { color: #c49a58; }
+
+  /* reading / writing — white light sweep */
+  .row[data-stage="reading"] .row-fill { width: 100%; background: rgba(255,255,255,.032); }
+  .row[data-stage="reading"] .row-beam,
+  .row[data-stage="applying"] .row-beam,
+  .row[data-stage="flushing"] .row-beam { display: block; animation: beamRight calc(1.5s * var(--slow)) linear infinite; }
+  .row[data-direction="pull"][data-stage="applying"] .row-beam,
+  .row[data-direction="pull"][data-stage="flushing"] .row-beam { animation-name: beamLeft; }
+  .row[data-stage="reading"] .row-stage { color: #d5dce8; }
+  .row[data-stage="applying"] .row-fill,
+  .row[data-stage="flushing"] .row-fill { background: rgba(190,205,235,.11); }
+
+  /* verifying — grid */
+  .row[data-stage="verifying"] .row-fill {
+    background-color: rgba(77,208,200,.15);
+    background-image:
+      linear-gradient(rgba(125,231,223,.32) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(125,231,223,.32) 1px, transparent 1px);
+    background-size: 6px 6px;
+    animation: gridShift calc(1.8s * var(--slow)) linear infinite;
+  }
+  .row[data-stage="verifying"] .row-stage { color: #8ce6de; }
+
+  /* sealing — violet dot matrix (distinct from verify grid and transfer stripes) */
+  .row[data-stage="sealing"] .row-fill {
+    background-color: rgba(139,124,246,.16);
+    background-image: radial-gradient(circle at 2px 2px, rgba(216,210,255,.42) 1.15px, transparent 1.5px);
+    background-size: 7px 7px;
+    animation: dotShift calc(2.2s * var(--slow)) linear infinite;
+  }
+  .row[data-stage="sealing"] .row-stage { color: #b7acff; }
+  .row[data-stage="committing"] .row-fill { background: rgba(91,156,255,.25); animation: bluePulse calc(1.3s * var(--slow)) ease-in-out infinite; }
+  .row[data-stage="committing"] .row-stage { color: #9cbcff; }
+
+  /* transfer — directional blue progress */
+  .row[data-stage="uploading"] .row-fill,
+  .row[data-stage="downloading"] .row-fill {
+    background: linear-gradient(90deg, rgba(72,139,255,.40), rgba(91,156,255,.32));
+    box-shadow: inset -1px 0 0 rgba(173,211,255,.75);
+  }
+  .row[data-stage="uploading"] .row-fill::after,
+  .row[data-stage="downloading"] .row-fill::after {
+    content: "";
+    position: absolute; inset: 0;
+    background-image: repeating-linear-gradient(120deg, transparent 0 8px, rgba(255,255,255,.13) 8px 10px);
+    background-size: 24px 100%;
+    animation: stripeRight calc(.9s * var(--slow)) linear infinite;
+  }
+  .row[data-stage="downloading"] .row-fill { box-shadow: inset 1px 0 0 rgba(173,211,255,.75); }
+  .row[data-stage="downloading"] .row-fill::after { animation-name: stripeLeft; }
+  .row[data-stage="uploading"] .row-stage,
+  .row[data-stage="downloading"] .row-stage { color: #a7c6ff; }
+
+  /* projecting / attaching — amber local wrap-up */
+  .row[data-stage="projecting"] .row-fill,
+  .row[data-stage="attaching"] .row-fill {
+    background: linear-gradient(90deg, rgba(240,182,74,.25), rgba(240,182,74,.35));
+    box-shadow: inset -1px 0 0 rgba(255,206,118,.7);
+    animation: amberPulse calc(1.4s * var(--slow)) ease-in-out infinite;
+  }
+  .row[data-stage="projecting"] .row-stage,
+  .row[data-stage="attaching"] .row-stage { color: #f1c577; }
+
+  /* done */
+  .row[data-stage="done"] { border-color: rgba(48,209,124,.28); background: rgba(48,209,124,.035); }
+  .row[data-stage="done"] .row-fill { width: 100%; background: rgba(48,209,124,.14); box-shadow: inset -1px 0 0 rgba(106,236,164,.55); }
+  .row[data-stage="done"] .arrow { color: #72e6a6; }
+  .row[data-stage="done"] .row-stage { color: #8ee7b0; }
+  .row[data-stage="done"] .row-count { color: transparent; }
+  .row[data-stage="done"] .row-title { color: #d6e9dd; }
+
+  /* failed */
+  .row[data-stage="failed"] { border-color: rgba(241,106,106,.38); background: rgba(241,106,106,.07); }
+  .row[data-stage="failed"] .row-fill { display: none; }
+  .row[data-stage="failed"] .arrow { color: #ff9696; }
+  .row[data-stage="failed"] .row-stage { color: #ffa0a0; min-width: 52px; }
+  .row[data-stage="failed"] .row-count { color: transparent; }
+
+  .bubble-foot {
+    display: flex; align-items: center; gap: 7px;
+    padding: 2px 14px 13px;
+    color: var(--faint); font-size: 10.5px;
+  }
+  .bubble-foot .spacer { flex: 1 1 auto; }
+  .mini-btn {
+    height: 25px; padding: 0 10px; border-radius: 999px;
+    border: 1px solid rgba(255,255,255,.12); background: transparent;
+    color: #cbd5e4; font-size: 10.5px;
+    transition: background-color .16s, border-color .16s, color .16s;
+  }
+  .mini-btn:hover { background: rgba(255,255,255,.065); }
+  .mini-btn.primary { color: #a9c7ff; border-color: rgba(91,156,255,.28); }
+  .mini-btn.primary:hover { background: rgba(91,156,255,.11); }
+
+  /* control panel */
+  .controls {
+    position: sticky; top: 34px;
+    border-radius: 16px;
+    border: 1px solid var(--line);
+    background: rgba(22,24,29,.85);
+    padding: 17px;
+    box-shadow: 0 12px 40px rgba(0,0,0,.18);
+  }
+  .controls h1 { margin: 0 0 5px; font-size: 14px; font-weight: 600; }
+  .controls p { margin: 0 0 15px; color: var(--muted); font-size: 11px; line-height: 1.55; }
+  .control-label { margin: 15px 0 7px; color: var(--faint); font-size: 10px; letter-spacing: .09em; text-transform: uppercase; }
+  .preset-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+  .preset {
+    padding: 8px 9px; border-radius: 9px; text-align: left; border: 1px solid rgba(255,255,255,.08);
+    background: rgba(255,255,255,.025); color: #bdc7d8; font-size: 11px;
+    transition: background-color .15s, border-color .15s, color .15s;
+  }
+  .preset:hover { background: rgba(255,255,255,.055); color: var(--text); }
+  .preset.active { background: rgba(91,156,255,.12); border-color: rgba(91,156,255,.35); color: #c8ddff; }
+  .row-actions { display: flex; gap: 7px; margin-top: 8px; }
+  .row-actions .preset { flex: 1 1 0; text-align: center; }
+  .speed-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 7px; }
+  .speed-switch { display: flex; padding: 2px; border-radius: 8px; border: 1px solid rgba(255,255,255,.08); background: rgba(0,0,0,.14); }
+  .speed-switch button { border: 0; background: transparent; color: var(--muted); padding: 5px 9px; border-radius: 6px; font-size: 10.5px; }
+  .speed-switch button.active { background: rgba(255,255,255,.09); color: var(--text); }
+  .legend { margin-top: 9px; display: grid; gap: 6px; color: var(--muted); font-size: 10.5px; }
+  .legend i { display: inline-block; width: 18px; height: 5px; border-radius: 99px; margin-right: 7px; vertical-align: middle; }
+  .legend .l-blue { background: var(--blue); }
+  .legend .l-teal { background: var(--teal); }
+  .legend .l-amber { background: var(--amber); }
+  .legend .l-green { background: var(--green); }
+  .hint { margin-top: 15px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,.065); color: var(--faint); font-size: 10.5px; line-height: 1.6; }
+  .hint kbd { border: 1px solid rgba(255,255,255,.12); border-bottom-color: rgba(255,255,255,.2); border-radius: 4px; padding: 1px 4px; font: inherit; color: var(--muted); }
+
+  @keyframes beamRight {
+    0% { transform: translateX(-130%) skewX(-16deg); }
+    100% { transform: translateX(320%) skewX(-16deg); }
+  }
+  @keyframes beamLeft {
+    0% { transform: translateX(320%) skewX(-16deg); }
+    100% { transform: translateX(-130%) skewX(-16deg); }
+  }
+  @keyframes stripeRight { from { background-position: 0 0; } to { background-position: 24px 0; } }
+  @keyframes stripeLeft { from { background-position: 24px 0; } to { background-position: 0 0; } }
+  @keyframes gridShift { from { background-position: 0 0, 0 0; } to { background-position: 6px 6px, 6px 6px; } }
+  @keyframes dotShift { from { background-position: 0 0; } to { background-position: 7px 7px; } }
+  @keyframes amberPulse {
+    0%, 100% { opacity: .82; }
+    50% { opacity: 1; }
+  }
+  @keyframes bluePulse {
+    0%, 100% { opacity: .78; }
+    50% { opacity: 1; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .row-beam, .row-fill, .row-fill::after { animation: none !important; }
+    .row-beam { display: none !important; }
+    .row, .row-fill, .bubble { transition: none !important; }
+  }
+  @media (max-width: 900px) {
+    .page { grid-template-columns: 1fr; padding: 20px 14px; gap: 16px; }
+    .controls { position: static; order: 2; }
+    .preview { order: 1; }
+    .mock-app { min-height: 610px; }
+  }
+  @media (max-width: 520px) {
+    .mock-body { grid-template-columns: 1fr; }
+    .mock-side { display: none; }
+    .bubble { width: calc(100% - 20px); top: 44px; }
+    .row-count { width: 32px; }
+    .row-stage { min-width: 38px; }
+  }
+</style>
+</head>
+<body>
+  <div class="page">
+    <main class="preview">
+      <div class="preview-title">DSH 同步气泡 · 逐会话卡片原型</div>
+      <div class="mock-app">
+        <div class="mock-chrome">
+          <i></i><i></i><i></i>
+          <span class="mock-title">DeepSeek Harness</span>
+        </div>
+        <div class="mock-body">
+          <div class="mock-side">
+            <b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b>
+          </div>
+          <div class="mock-main">
+            <div class="mock-ghost"></div>
+            <div class="mock-ghost short"></div>
+            <div class="mock-line"></div>
+            <div class="mock-line"></div>
+            <div class="mock-line"></div>
+            <div class="mock-line"></div>
+          </div>
+        </div>
+
+        <div class="bubble" id="bubble">
+          <div class="bubble-head">
+            <div class="cloud" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M7.2 18.2h9.5a4.3 4.3 0 0 0 .8-8.53A6 6 0 0 0 5.9 8.7a4.76 4.76 0 0 0 1.3 9.5Z"/>
+                <path d="M9.5 13.5 12 11l2.5 2.5M12 11v5.2"/>
+              </svg>
+            </div>
+            <div class="titles">
+              <strong id="head-title">正在同步</strong>
+              <span id="head-subtitle">已完成 1/6 · 正在处理「附件索引回填」</span>
+            </div>
+            <div class="head-count"><b id="done-count">1</b><span>/<span id="total-count">6</span></span></div>
+            <button class="chev" type="button" aria-label="收起气泡">⌃</button>
+          </div>
+          <div class="aggregate on" id="aggregate"><i id="aggregate-fill"></i></div>
+          <div class="rows" id="rows"></div>
+          <div class="bubble-foot">
+            <span id="foot-status">1 个进行中 · 2 个等待</span>
+            <span class="spacer"></span>
+            <button class="mini-btn primary" id="sync-btn" type="button">立即同步</button>
+            <button class="mini-btn" id="settings-btn" type="button">设置</button>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <aside class="controls">
+      <h1>逐会话进度条原型</h1>
+      <p>每张卡片就是一条进度条：方向表示数据流，底色承载阶段纹理。点击气泡里的任意会话行，可切换下一阶段。</p>
+
+      <div class="control-label">状态预设</div>
+      <div class="preset-grid" id="presets"></div>
+
+      <div class="control-label">演示播放</div>
+      <div class="row-actions">
+        <button class="preset" id="play-btn" type="button">▶ 自动推进</button>
+        <button class="preset" id="reset-btn" type="button">↺ 重置默认</button>
+      </div>
+
+      <div class="control-label">动画速度</div>
+      <div class="speed-row">
+        <div class="speed-switch" id="speed-switch">
+          <button type="button" data-speed="1" class="active">正常</button>
+          <button type="button" data-speed="4">0.25× 慢放</button>
+        </div>
+        <span class="muted" style="font-size:10px;color:var(--faint)">CSS 动画</span>
+      </div>
+
+      <div class="control-label">颜色语义</div>
+      <div class="legend">
+        <span><i class="l-blue"></i>数据传输 · 填充方向 = ↑ / ↓</span>
+        <span><i class="l-teal"></i>校验 · 网格纹理</span>
+        <span><i class="l-amber"></i>预热 / 挂载 · 琥珀收尾</span>
+        <span><i class="l-green"></i>完成 · 绿色落定</span>
+      </div>
+
+      <div class="hint">
+        交互提示：<kbd>点击行</kbd> 切换下一阶段；<kbd>自动推进</kbd> 会按队列顺序逐会话推进。所有动效都是纯 CSS / 本地 JS，不接后端。
+      </div>
+    </aside>
+  </div>
+
+<script>
+(() => {
+  const STAGES = {
+    queued:        { label: '等待中',     kind: 'queued' },
+    reading:       { label: '读取中',     kind: 'read' },
+    sealing:       { label: '加密中',     kind: 'progress' },
+    verifying:     { label: '校验中',     kind: 'progress' },
+    uploading:     { label: '上传中',     kind: 'progress' },
+    downloading:   { label: '下载中',     kind: 'progress' },
+    committing:    { label: '提交中',     kind: 'progress' },
+    applying:      { label: '写入中',     kind: 'progress' },
+    flushing:      { label: '落盘中',     kind: 'progress' },
+    projecting:    { label: '预热标题',   kind: 'progress' },
+    attaching:     { label: '挂载中',     kind: 'progress' },
+    done:          { label: '已完成',     kind: 'done' },
+    failed:        { label: '失败',       kind: 'failed' },
+    'waiting-write': { label: '写入被占用', kind: 'waiting' },
+    'waiting-live':  { label: '会话已打开', kind: 'waiting' },
+    'waiting-cwd':   { label: '等待 cwd 处理', kind: 'waiting' },
+    'waiting-retry': { label: '等待重试',   kind: 'waiting' },
+  }
+  const CYCLES = {
+    push: ['queued', 'reading', 'sealing', 'uploading', 'committing', 'done'],
+    pull: ['queued', 'downloading', 'verifying', 'applying', 'flushing', 'projecting', 'attaching', 'done'],
+  }
+  const LABEL_WIDTH = { 'waiting-write': 86, 'waiting-live': 86, 'waiting-cwd': 92, 'waiting-retry': 72 }
+
+  const PRESETS = {
+    serial: {
+      title: '逐会话队列',
+      headline: '正在同步',
+      subtitle: '已完成 1/7',
+      rows: [
+        { title: '论文排版与引用整理', direction: 'pull', stage: 'downloading', p: 0.58 },
+        { title: '重构同步状态机', direction: 'push', stage: 'queued', p: 0 },
+        { title: '附件索引回填', direction: 'pull', stage: 'queued', p: 0 },
+        { title: '修复 Windows 路径大小写', direction: 'push', stage: 'queued', p: 0 },
+        { title: '整理发布说明', direction: 'pull', stage: 'queued', p: 0 },
+        { title: '旧会话迁移调研', direction: 'pull', stage: 'queued', p: 0 },
+        { title: '清理临时缓存', direction: 'push', stage: 'done', p: 1 },
+      ],
+    },
+    mixed: {
+      title: '全状态样例',
+      headline: '正在同步',
+      subtitle: '已完成 1/6 · 正在处理「附件索引回填」',
+      rows: [
+        { title: '论文排版与引用整理', direction: 'pull', stage: 'downloading', p: 0.58 },
+        { title: '重构同步状态机', direction: 'push', stage: 'uploading', p: 0.42 },
+        { title: '附件索引回填', direction: 'pull', stage: 'verifying', p: 0.72 },
+        { title: '修复 Windows 路径大小写', direction: 'push', stage: 'reading', p: 0 },
+        { title: '整理发布说明', direction: 'pull', stage: 'projecting', p: 1 },
+        { title: '旧会话迁移调研', direction: 'pull', stage: 'queued', p: 0 },
+        { title: '清理临时缓存', direction: 'push', stage: 'done', p: 1 },
+      ],
+    },
+    upload: {
+      title: '全量上传',
+      headline: '正在上传',
+      subtitle: '已完成 1/6 · 正在处理「同步状态机」',
+      rows: [
+        { title: '路由与快捷键整理', direction: 'push', stage: 'reading', p: 0 },
+        { title: '同步状态机', direction: 'push', stage: 'uploading', p: 0.36 },
+        { title: '工具链默认值', direction: 'push', stage: 'sealing', p: 0.12 },
+        { title: '设置页配色', direction: 'push', stage: 'committing', p: 0.92 },
+        { title: '笔记面板', direction: 'push', stage: 'done', p: 1 },
+        { title: '设备身份缓存', direction: 'push', stage: 'queued', p: 0 },
+      ],
+    },
+    download: {
+      title: '全量下载',
+      headline: '正在下载',
+      subtitle: '已完成 1/6 · 正在处理「会话历史」',
+      rows: [
+        { title: '会话历史', direction: 'pull', stage: 'downloading', p: 0.46 },
+        { title: '附件索引回填', direction: 'pull', stage: 'verifying', p: 0.68 },
+        { title: 'Windows 路径修正', direction: 'pull', stage: 'applying', p: 0.86 },
+        { title: '落盘与缓存', direction: 'pull', stage: 'flushing', p: 0.97 },
+        { title: '预热标题', direction: 'pull', stage: 'projecting', p: 1 },
+        { title: '挂载到工作区', direction: 'pull', stage: 'attaching', p: 1 },
+        { title: '旧会话迁移调研', direction: 'pull', stage: 'queued', p: 0 },
+      ],
+    },
+    waiting: {
+      title: '等待与异常',
+      headline: '需要处理',
+      subtitle: '3 个等待 · 1 个失败',
+      rows: [
+        { title: '重构同步状态机', direction: 'push', stage: 'waiting-write', p: 0 },
+        { title: '旧会话迁移调研', direction: 'pull', stage: 'waiting-retry', p: 0 },
+        { title: '清理临时缓存', direction: 'push', stage: 'failed', p: 1, note: '历史分叉' },
+        { title: '论文排版与引用整理', direction: 'pull', stage: 'done', p: 1 },
+        { title: '设置页配色', direction: 'push', stage: 'queued', p: 0 },
+      ],
+    },
+    done: {
+      title: '全部完成',
+      headline: '已同步',
+      subtitle: '5/5 已完成',
+      rows: [
+        { title: '论文排版与引用整理', direction: 'pull', stage: 'done', p: 1 },
+        { title: '重构同步状态机', direction: 'push', stage: 'done', p: 1 },
+        { title: '附件索引回填', direction: 'pull', stage: 'done', p: 1 },
+        { title: '整理发布说明', direction: 'pull', stage: 'done', p: 1 },
+        { title: '清理临时缓存', direction: 'push', stage: 'done', p: 1 },
+      ],
+    },
+  }
+
+  const el = {
+    bubble: document.getElementById('bubble'),
+    rows: document.getElementById('rows'),
+    title: document.getElementById('head-title'),
+    subtitle: document.getElementById('head-subtitle'),
+    done: document.getElementById('done-count'),
+    total: document.getElementById('total-count'),
+    aggregate: document.getElementById('aggregate'),
+    aggregateFill: document.getElementById('aggregate-fill'),
+    foot: document.getElementById('foot-status'),
+    presets: document.getElementById('presets'),
+    play: document.getElementById('play-btn'),
+    reset: document.getElementById('reset-btn'),
+    speed: document.getElementById('speed-switch'),
+    syncBtn: document.getElementById('sync-btn'),
+    settingsBtn: document.getElementById('settings-btn'),
+  }
+
+  let currentKey = 'serial'
+  let rows = []
+  let rowEls = []
+  let playing = false
+  let timer = null
+  let slow = 1
+
+  function clonePreset(key) {
+    return PRESETS[key].rows.map((r, index) => ({ ...r, id: key + '-' + index }))
+  }
+
+  function formatCount(row) {
+    const stage = row.stage
+    if (stage !== 'uploading' && stage !== 'downloading') return ''
+    return Math.round((row.p || 0) * 100) + '%'
+  }
+
+  function stageLabelOf(row) {
+    if (row.stage === 'failed' && row.note) return row.note
+    return (STAGES[row.stage] && STAGES[row.stage].label) || row.stage
+  }
+
+  function updateRowEl(node, row) {
+    node.dataset.stage = row.stage
+    node.dataset.direction = row.direction
+    node.style.setProperty('--p', String(row.p || 0))
+    node.querySelector('.arrow').textContent =
+      row.stage === 'done' ? '✓' : row.stage === 'failed' ? '!' : row.stage.startsWith('waiting') ? '◌' : row.direction === 'push' ? '↑' : '↓'
+    node.querySelector('.row-title').textContent = row.title
+    const stageEl = node.querySelector('.row-stage')
+    stageEl.textContent = stageLabelOf(row)
+    stageEl.style.minWidth = row.stage.startsWith('waiting') ? (LABEL_WIDTH[row.stage] || 86) + 'px' : ''
+    node.querySelector('.row-count').textContent = formatCount(row)
+  }
+
+  function buildRows() {
+    el.rows.innerHTML = ''
+    rowEls = rows.map((row, index) => {
+      const node = document.createElement('div')
+      node.className = 'row'
+      node.tabIndex = 0
+      node.setAttribute('role', 'button')
+      node.title = '点击切换下一阶段'
+      node.innerHTML =
+        '<div class="row-fill"></div>' +
+        '<div class="row-beam"></div>' +
+        '<div class="row-content">' +
+          '<span class="arrow"></span>' +
+          '<span class="row-title"></span>' +
+          '<span class="row-stage"></span>' +
+          '<span class="row-count"></span>' +
+        '</div>'
+      node.addEventListener('click', () => cycleRow(index))
+      node.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); cycleRow(index) }
+      })
+      el.rows.appendChild(node)
+      updateRowEl(node, row)
+      return node
+    })
+  }
+
+  function refreshHeader() {
+    const preset = PRESETS[currentKey]
+    const total = rows.length
+    const done = rows.filter((r) => r.stage === 'done').length
+    const running = rows.filter((r) => !['queued', 'done', 'failed'].includes(r.stage) && !r.stage.startsWith('waiting'))
+    const waiting = rows.filter((r) => r.stage === 'queued' || r.stage.startsWith('waiting')).length
+    const failed = rows.filter((r) => r.stage === 'failed').length
+    el.title.textContent = preset.headline
+    el.subtitle.textContent = running.length > 0
+      ? '已完成 ' + done + '/' + total + ' · 正在处理「' + running[0].title + '」'
+      : failed > 0 ? (waiting + ' 个等待 · ' + failed + ' 个失败') : (waiting > 0 ? ('已完成 ' + done + '/' + total + ' · ' + waiting + ' 个等待') : (done + '/' + total + ' 已完成'))
+    el.done.textContent = String(done)
+    el.total.textContent = String(total)
+    el.aggregate.classList.toggle('on', total > 1 && (running.length > 0 || waiting > 0))
+    const pct = total === 0 ? 0 : Math.round((done / total) * 100)
+    el.aggregateFill.style.setProperty('--agg', pct + '%')
+    el.aggregate.style.setProperty('--agg', pct + '%')
+    el.foot.textContent = running.length > 0
+      ? running.length + ' 个进行中' + (waiting > 0 ? ' · ' + waiting + ' 个等待' : '')
+      : failed > 0 ? failed + ' 个失败 · ' + waiting + ' 个等待' : waiting > 0 ? waiting + ' 个等待' : '全部完成'
+    el.syncBtn.textContent = running.length > 0 ? '同步中…' : '立即同步'
+    el.syncBtn.classList.toggle('primary', running.length === 0)
+    el.syncBtn.disabled = running.length > 0
+  }
+
+  function renderAll() {
+    PRESETS[currentKey].rows = rows.map(({ id, ...rest }) => rest)
+    rowEls.forEach((node, index) => updateRowEl(node, rows[index]))
+    refreshHeader()
+  }
+
+  function loadPreset(key) {
+    stopPlay()
+    currentKey = key
+    rows = clonePreset(key)
+    buildRows()
+    refreshHeader()
+    highlightPreset(key)
+  }
+
+  function highlightPreset(key) {
+    el.presets.querySelectorAll('button').forEach((btn) => btn.classList.toggle('active', btn.dataset.preset === key))
+  }
+
+  function cycleRow(index) {
+    const row = rows[index]
+    if (!row) return
+    const cycle = CYCLES[row.direction]
+    let pos = cycle.indexOf(row.stage)
+    if (pos < 0) pos = -1
+    row.stage = cycle[(pos + 1) % cycle.length]
+    if (row.stage === 'queued') row.p = 0
+    else if (row.stage === 'done') row.p = 1
+    else if (row.stage === 'reading') row.p = 0
+    else if (row.stage === 'projecting' || row.stage === 'attaching' || row.stage === 'flushing') row.p = 1
+    else if (row.p <= 0 || row.p >= 1) row.p = 0.35
+    renderAll()
+  }
+
+  function nextStep() {
+    // Serial queue: advance the first active row; otherwise start the first queued row.
+    const activeIndex = rows.findIndex((r) => !['queued', 'done', 'failed'].includes(r.stage) && !r.stage.startsWith('waiting'))
+    if (activeIndex < 0) {
+      const next = rows.findIndex((r) => r.stage === 'queued')
+      if (next < 0) { stopPlay(); return }
+      const row = rows[next]
+      const cycle = CYCLES[row.direction]
+      row.stage = cycle[1]
+      row.p = row.stage === 'reading' ? 0 : 0.04
+      renderAll()
+      return
+    }
+    const row = rows[activeIndex]
+    const cycle = CYCLES[row.direction]
+    if (row.stage === 'reading' || row.stage === 'projecting' || row.stage === 'attaching' || row.stage === 'flushing') {
+      row.stage = cycle[Math.min(cycle.indexOf(row.stage) + 1, cycle.length - 1)]
+      row.p = row.stage === 'done' ? 1 : row.stage === 'sealing' ? 0.1 : row.stage === 'uploading' || row.stage === 'downloading' ? 0.02 : row.p
+      if (row.stage === 'sealing' || row.stage === 'uploading' || row.stage === 'downloading') row.p = row.p || 0.1
+      renderAll()
+      return
+    }
+    row.p = Math.min(1, (row.p || 0) + (cycle.indexOf(row.stage) === 1 ? 0.11 : 0.16))
+    if (row.p >= 1) {
+      const pos = cycle.indexOf(row.stage)
+      row.stage = cycle[Math.min(pos + 1, cycle.length - 1)]
+      row.p = row.stage === 'done' ? 1 : 0.04
+    }
+    renderAll()
+  }
+
+  function startPlay() {
+    if (playing) return
+    playing = true
+    el.play.textContent = '■ 暂停'
+    timer = setInterval(nextStep, 380 * slow)
+  }
+  function stopPlay() {
+    playing = false
+    el.play.textContent = '▶ 自动推进'
+    if (timer !== null) { clearInterval(timer); timer = null }
+  }
+
+  // presets buttons
+  Object.keys(PRESETS).forEach((key) => {
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = 'preset'
+    button.dataset.preset = key
+    button.textContent = PRESETS[key].title
+    button.addEventListener('click', () => loadPreset(key))
+    el.presets.appendChild(button)
+  })
+  el.play.addEventListener('click', () => playing ? stopPlay() : startPlay())
+  el.reset.addEventListener('click', () => loadPreset('serial'))
+  el.speed.querySelectorAll('button').forEach((button) => {
+    button.addEventListener('click', () => {
+      el.speed.querySelectorAll('button').forEach((b) => b.classList.toggle('active', b === button))
+      slow = Number(button.dataset.speed) || 1
+      document.documentElement.style.setProperty('--slow', String(slow))
+      if (playing) { clearInterval(timer); timer = setInterval(nextStep, 380 * slow) }
+    })
+  })
+  el.syncBtn.addEventListener('click', () => { if (!playing) startPlay() })
+  el.settingsBtn.addEventListener('click', () => {})
+  el.bubble.querySelector('.chev').addEventListener('click', () => {})
+  loadPreset('serial')
+})()
+</script>
+</body>
+</html>
