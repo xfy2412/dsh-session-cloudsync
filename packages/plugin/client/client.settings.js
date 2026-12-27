@@ -46,8 +46,13 @@ window.__ModuleLoader__.load({
           var fallback = setup || {}
           var toolchainOverrides = toolchainOverridesFromFields(source, fallback)
           return {
-            serverUrl: source.serverUrl !== undefined ? source.serverUrl : (fallback.serverUrl || ''),
-            deviceName: source.deviceName !== undefined ? source.deviceName : (fallback.deviceName || ''),
+            // 环境变量覆盖时设置表单里的空默认值不代表生效值；以宿主返回的 setup 为准。
+            serverUrl: fallback.serverUrlSource === 'env'
+              ? (fallback.serverUrl || '')
+              : (source.serverUrl !== undefined ? source.serverUrl : (fallback.serverUrl || '')),
+            deviceName: fallback.deviceNameSource === 'env'
+              ? (fallback.deviceName || '')
+              : (source.deviceName !== undefined ? source.deviceName : (fallback.deviceName || '')),
             syncSessionIds: Array.isArray(source.syncSessionIds)
               ? source.syncSessionIds.slice()
               : (Array.isArray(fallback.syncSessionIds) ? fallback.syncSessionIds.slice() : []),
@@ -113,11 +118,27 @@ window.__ModuleLoader__.load({
             }
           }, [model, state.workspaces])
           useEffect(function () {
-            if (!state.setup || state.setup.configured !== true) return undefined
-            if (String(fields.serverUrl || '').trim() === '') return undefined
+            var setupInfo = state.setup
+            if (!setupInfo || setupInfo.configured !== true) return undefined
+            if (effectiveServerUrl() === '') return undefined
             void refreshProbe()
             return undefined
-          }, [state.setup && state.setup.configured, fields.serverUrl])
+          }, [state.setup && state.setup.configured, state.setup && state.setup.serverUrlSource,
+            state.setup && state.setup.serverUrl, fields.serverUrl])
+          useEffect(function () {
+            var setupInfo = state.setup
+            if (!setupInfo) return
+            var envServer = setupInfo.serverUrlSource === 'env' ? String(setupInfo.serverUrl || '') : null
+            var envDevice = setupInfo.deviceNameSource === 'env' ? String(setupInfo.deviceName || '') : null
+            if (envServer === null && envDevice === null) return
+            setFields(function (previous) {
+              var next = previous
+              if (envServer !== null && previous.serverUrl !== envServer) next = Object.assign({}, next, { serverUrl: envServer })
+              if (envDevice !== null && previous.deviceName !== envDevice) next = Object.assign({}, next, { deviceName: envDevice })
+              return next
+            })
+          }, [state.setup && state.setup.serverUrlSource, state.setup && state.setup.serverUrl,
+            state.setup && state.setup.deviceNameSource, state.setup && state.setup.deviceName])
           useEffect(function () {
             if (revision !== lastRevision.current) {
               lastRevision.current = revision
@@ -216,7 +237,7 @@ window.__ModuleLoader__.load({
 
           async function verifyPass() {
             if (!cred.passOpen) { updateCred({ passOpen: true, result: null }); return }
-            var url = String(fields.serverUrl || '').trim()
+            var url = effectiveServerUrl()
             var value = String(passphrase || '').trim()
             if (url === '') { setMessage({ bad: true, text: '先填写服务端地址' }); return }
             if (value === '') { setMessage({ bad: true, text: '先输入要验证的口令' }); return }
@@ -335,9 +356,16 @@ window.__ModuleLoader__.load({
             }
           }
 
+          /** 环境变量锁定地址时以宿主生效值为准，其余情况用当前输入。 */
+          function effectiveServerUrl() {
+            var setupInfo = state.setup
+            if (setupInfo && setupInfo.serverUrlSource === 'env') return String(setupInfo.serverUrl || '').trim()
+            return String(fields.serverUrl || '').trim()
+          }
+
           /** 用当前地址 + 已保存的 token 探测一次服务端，刷新状态卡。 */
           async function refreshProbe() {
-            var serverUrl = String(fields.serverUrl || '').trim()
+            var serverUrl = effectiveServerUrl()
             if (serverUrl === '') return
             setProbeInfo({ loading: true, data: null, error: null })
             try {
@@ -353,7 +381,7 @@ window.__ModuleLoader__.load({
           }
 
           async function test() {
-            var serverUrl = String(fields.serverUrl || '').trim()
+            var serverUrl = effectiveServerUrl()
             if (serverUrl === '') {
               setMessage({ bad: true, text: '先填写服务端地址' })
               return
@@ -424,7 +452,8 @@ window.__ModuleLoader__.load({
           var probeError = probeInfo.error
           var dotClass = probeInfo.loading ? 'warn' : probeData !== null ? 'ok' : probeError !== null ? 'bad' : ''
           var connStatusText = probeInfo.loading ? '检测中…' : probeData !== null ? '已连接' : probeError !== null ? '不可用' : '未检测'
-          var adminUrl = String(fields.serverUrl || '').trim().replace(/\/+$/u, '') + '/admin'
+          var adminBase = effectiveServerUrl().replace(/\/+$/u, '')
+          var adminUrl = /^https?:\/\//iu.test(adminBase) ? adminBase + '/admin' : null
           var connStatus = h('span', { className: 'dssync-savebar-state' },
             h('i', { className: 'dssync-dot ' + dotClass }), h('span', null, connStatusText))
           var serverLocked = setupInfo !== null && setupInfo.serverUrlSource === 'env'
@@ -476,7 +505,9 @@ window.__ModuleLoader__.load({
                     : null,
                   h('span', { className: 'spacer' }),
                   h('button', { className: 'dssync-pill', type: 'button', disabled: probeInfo.loading, onClick: refreshProbe }, probeInfo.loading ? '检测中…' : '重新检测'),
-                  h('a', { className: 'dssync-pill', href: adminUrl, target: '_blank', rel: 'noreferrer' }, '管理台')),
+                  adminUrl !== null
+                    ? h('a', { className: 'dssync-pill', href: adminUrl, target: '_blank', rel: 'noreferrer' }, '管理台')
+                    : null),
                 h('div', { className: 'dssync-connbody' },
                   h('div', { className: 'dssync-kv' }, h('span', null, '地址'), h('b', null, fields.serverUrl || '未填写')),
                   h('div', { className: 'dssync-kv' }, h('span', null, '设备'), h('b', null, (setupInfo && setupInfo.deviceName) || '未命名')),
