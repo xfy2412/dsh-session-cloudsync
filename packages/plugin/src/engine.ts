@@ -3762,13 +3762,22 @@ async function pullSession<Session>(
       }
       throw error
     }
+    let handleClosed = false
+    const closeHandle = async (): Promise<void> => {
+      if (handleClosed) return
+      handleClosed = true
+      await handle.close()
+    }
     try {
       observed = await readLocal(handle)
       if (observed.last > safe) {
         return { sessionId, status: 'local-ahead', totalEvents: 0, ...observed.cwdNonPortable ? { cwdNonPortable: true } : {} }
       }
       if (observed.last === safe) {
-        await warmProjection(deps, sessionId, handle.header, handle.inheritedEventCount ?? 0, observed.events)
+        const warmHeader = handle.header
+        const warmInherited = handle.inheritedEventCount ?? 0
+        await closeHandle()
+        await warmProjection(deps, sessionId, warmHeader, warmInherited, observed.events)
         if (attachMode === 'always' && !observed.cwdNonPortable) await deps.attach?.(sessionId, workspacePath)
         return { sessionId, status: 'up-to-date', totalEvents: 0, ...observed.cwdNonPortable ? { cwdNonPortable: true } : {} }
       }
@@ -3826,8 +3835,12 @@ async function pullSession<Session>(
         ms: performance.now() - flushStarted,
       })
       const nextCwdNonPortable = cwdNonPortableOf(fullLog, workspacePath)
+      const warmHeader = handle.header
+      const warmInherited = handle.inheritedEventCount ?? 0
+      // 先释放写句柄再补热：预热重算会重新打开同一会话的写句柄，不能和这里持有的冲突。
+      await closeHandle()
       // 先补热再挂载：列表刷新时缓存里已经是新标题和新的最后消息时间。
-      await warmProjection(deps, sessionId, handle.header, handle.inheritedEventCount ?? 0, fullLog)
+      await warmProjection(deps, sessionId, warmHeader, warmInherited, fullLog)
       if (attachMode === 'always' && !nextCwdNonPortable) await deps.attach?.(sessionId, workspacePath)
       return {
         sessionId,
@@ -3838,7 +3851,7 @@ async function pullSession<Session>(
         ...nextCwdNonPortable ? { cwdNonPortable: true } : {},
       }
     } finally {
-      await handle.close()
+      await closeHandle()
     }
   }
 

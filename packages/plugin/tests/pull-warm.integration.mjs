@@ -225,3 +225,77 @@ test('拉取预热：新会话、追加、已追平都带完整日志，活跃/�
     temp.dispose()
   }
 })
+
+test('拉取预热：已有本地会话先释放写句柄，预热重开写句柄不会冲突', async () => {
+  const temp = createTempHome('plugin-pull-warm-close')
+  try {
+    const db = openDatabase(temp.dataDir)
+    const device = createDevice(db, 'pull-warm-close')
+    const { base, close } = await listenServer(db, temp.dataDir)
+    try {
+      await holdLease(base, device)
+      const sessionId = 'session-pull-warm-close'
+      const header = {
+        id: sessionId,
+        version: 4,
+        createdAt: 4243,
+        isSeeded: false,
+        delegationDepth: 0,
+        cwd: localCwd,
+      }
+      const source = fakeStore(header, events(0, 5))
+      const config = {
+        serverUrl: base,
+        token: device.token,
+        passphrase: 'pull-warm-close-pass',
+        batchEvents: 2,
+      }
+      const pushed = await syncOnce({ persistence: source, sessions, config, isTailOpen: () => false })
+      assert.equal(pushed.sessions[0].status, 'pushed')
+
+      const target = fakeStore(header, events(0, 2))
+      let writeOwned = false
+      const baseOpen = target.open
+      target.open = async (id, access) => {
+        if (access !== 'write') return baseOpen(id, access)
+        if (writeOwned) {
+          const error = new Error(`session "${id}" is already owned by an active write handle`)
+          error.name = 'SessionAlreadyOwnedError'
+          throw error
+        }
+        writeOwned = true
+        const handle = await baseOpen(id, access)
+        const baseClose = handle.close
+        handle.close = async () => {
+          writeOwned = false
+          await baseClose()
+        }
+        return handle
+      }
+
+      let warmReopened = false
+      const result = await pullSessionTask({
+        persistence: target,
+        sessions,
+        config,
+        workspacePathOf: () => mappedPath,
+        attach: async () => {},
+        warm: async () => {
+          // 真实投影重算会在预热期间重新打开写句柄；外层必须先释放。
+          const handle = await target.open(sessionId, 'write')
+          await handle.close()
+          warmReopened = true
+        },
+      }, sessionId, true)
+      assert.equal(result.status, 'pulled')
+      assert.equal(warmReopened, true, '预热时外层写句柄已释放')
+      assert.equal(writeOwned, false, '预热结束后写句柄已释放')
+      assert.equal(target.records.get(sessionId).events.length, 6)
+    } finally {
+      await close()
+      db.close()
+    }
+  } finally {
+    temp.dispose()
+  }
+})
