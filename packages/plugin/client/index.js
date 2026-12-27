@@ -7066,6 +7066,13 @@ window.__ModuleLoader__.load({
       }
 
       function openSettings() {
+        // 优先打开本插件的 bundle 设置详情页；旧宿主没有 pluginNavigation 时退回插件列表。
+        // pluginNavigation 由 ui-plugin-manager 在本页面有权限时提供，这里按可选服务读取。
+        var navigation = ctx.get('pluginNavigation')
+        if (navigation && typeof navigation.openBundle === 'function') {
+          navigation.openBundle('dsh-session-cloudsync')
+          return
+        }
         if (layout && typeof layout.selectPanel === 'function') layout.selectPanel('plugins')
         else model.toast('请在 Plugins 页打开会话同步设置')
       }
