@@ -28,7 +28,7 @@
 - [INCREMENTAL-VERIFY](INCREMENTAL-VERIFY.md)：receipt v2、增量共享前缀校验与 chain 接口。
 - [BASELINE-2026-12-19](BASELINE-2026-12-19.md)：单设备全量同步的 WAF 访问日志基线。
 - [READ-API-ADOPTION](READ-API-ADOPTION.md)：summary/batches 已存在但长期未接入的记录、首个修复与教训。
-- [FILE-SPLIT](FILE-SPLIT.md)：`client/index.js` 已拆为包内分块（14 个分块，均 <1500 行），自动化检查、真实页面回归与旧版本实机测试均未发现问题；气泡 API/视图与 `engine.ts` 拆分尚未实施（engine 本轮不做）。
+- [FILE-SPLIT](FILE-SPLIT.md)：`client/index.js` 已拆为包内分块（15 个分块，均 <1500 行）并实现新逐会话卡片气泡视图；拆分已通过自动化检查、真实页面回归与旧版本实机测试，新气泡视图已通过单测，真实页面手动回归待确认；`engine.ts` 拆分尚未实施（本轮不做）。
 - [SERVER-FLAGS](SERVER-FLAGS.md)：服务端一次性 flags 表与 0.2.0 迁移复用；不做旧子代理自动回填。
 - [实施顺序](../IMPLEMENTATION-ORDER.md)：0.1.x 与 0.2.0 的阶段、依赖和门禁。
 

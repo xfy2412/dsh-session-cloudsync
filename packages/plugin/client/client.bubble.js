@@ -14,27 +14,14 @@ window.__ModuleLoader__.load({
         var useRef = _runtime.useRef
         var useState = _runtime.useState
         var _helpers = imports.helpers
-        var blockedEntryOf = _helpers.blockedEntryOf
         var chevronIcon = _helpers.chevronIcon
         var cloudIcon = _helpers.cloudIcon
-        var computerIcon = _helpers.computerIcon
-        var decisionEntryOf = _helpers.decisionEntryOf
         var dismissed = _helpers.dismissed
         var errorText = _helpers.errorText
-        var executionOfSession = _helpers.executionOfSession
-        var formatAgo = _helpers.formatAgo
-        var isActiveStage = _helpers.isActiveStage
-        var isWaitingStage = _helpers.isWaitingStage
-        var leaseErrorText = _helpers.leaseErrorText
-        var relationOfSession = _helpers.relationOfSession
-        var serverIcon = _helpers.serverIcon
         var sessionBlockReason = _helpers.sessionBlockReason
-        var sessionOngoing = _helpers.sessionOngoing
-        var sessionPhase = _helpers.sessionPhase
-        var sessionStage = _helpers.sessionStage
-        var stageLabel = _helpers.stageLabel
         var statusDot = _helpers.statusDot
-        var statusTasks = _helpers.statusTasks
+        var _bubbleView = imports.bubbleView
+        var deriveBubbleView = _bubbleView.deriveBubbleView
         var _sessionState = imports.sessionState
         var useLocalAttachmentStatus = _sessionState.useLocalAttachmentStatus
         var _model = imports.model
@@ -229,19 +216,13 @@ window.__ModuleLoader__.load({
           var state = useModel(model)
           var setup = state.setup
           var status = state.status
+          var view = deriveBubbleView({
+            status: status,
+            setup: setup,
+            titleOf: props.titleOf,
+            now: new Date(),
+          })
 
-          function shortSessionId(sessionId) {
-            var value = String(sessionId || '')
-            if (value.indexOf('session-') === 0) value = value.slice('session-'.length)
-            return value.length > 8 ? value.slice(0, 8) : value
-          }
-
-          function sessionLabel(sessionId) {
-            var title = props.titleOf ? String(props.titleOf(sessionId) || '') : ''
-            var shortId = shortSessionId(sessionId)
-            if (title === '') return '未命名会话 · ' + shortId
-            return title + ' · ' + shortId
-          }
           var visibleState = useState(false)
           var visible = visibleState[0]
           var setVisible = visibleState[1]
@@ -264,29 +245,20 @@ window.__ModuleLoader__.load({
           var activeRef = useRef(false)
           // 自动收回时长（ms）；0 / 负数 = 不自动收回。
           var autoCollapseRef = useRef(0)
-          var laneRunRef = useRef(null)
-          var laneHighRef = useRef({})
           var idleTickState = useState(0)
           var idleTick = idleTickState[0]
           var setIdleTick = idleTickState[1]
           var wasEmptyRef = useRef(false)
           // 只在"变空"这一刻换一句；一直空着不刷。必须放在任何早退之前。
           useEffect(function () {
-            var tasks = statusTasks(status)
-            var empty = tasks !== null
-              ? tasks.length === 0
-              : !(status && Array.isArray(status.sessions) && status.sessions.length > 0)
+            var tasks = status && status.run && Array.isArray(status.run.tasks) ? status.run.tasks : []
+            var empty = tasks.length === 0
             if (empty && !wasEmptyRef.current) setIdleTick(function (value) { return value + 1 })
             wasEmptyRef.current = empty
           }, [status])
 
           useEffect(function () { pinnedRef.current = pinned }, [pinned])
           activeRef.current = !!(status && (status.running || status.pending !== null))
-          var laneRunId = status && status.run ? status.run.id : 0
-          if (laneRunRef.current !== laneRunId) {
-            laneRunRef.current = laneRunId
-            laneHighRef.current = {}
-          }
 
           useEffect(function () { model.refreshAll() }, [model])
           useEffect(function () {
@@ -352,21 +324,12 @@ window.__ModuleLoader__.load({
           }, [])
 
           var panelRef = useRef(null)
-          var focusRef = useRef(null)
           var followState = useState(true)
           var follow = followState[0]
           var setFollow = followState[1]
-          var taskList = statusTasks(status)
-          var useTasks = taskList !== null
-          var focusSessions = useTasks ? [] : (status && Array.isArray(status.sessions) ? status.sessions : [])
-          var currentFocus = focusSessions.find(function (session) {
-            return session.sessionId === focusRef.current && sessionOngoing(session)
-          })
-          var focusSession = currentFocus || focusSessions.find(sessionOngoing)
-          var focusSessionId = focusSession ? focusSession.sessionId : null
+          var focusSessionId = view.activeSessionId
 
           useEffect(function () {
-            focusRef.current = focusSessionId
             if (!visible || !open || !follow || focusSessionId === null || panelRef.current === null) return
             var panel = panelRef.current
             var rows = panel.querySelectorAll('[data-session-id]')
@@ -397,137 +360,10 @@ window.__ModuleLoader__.load({
 
           if (setup === null || !setup.configured) return h(Toast, { model: model })
 
-          var sessions = useTasks ? [] : (status && Array.isArray(status.sessions) ? status.sessions.slice() : [])
-          var scan = useTasks && status.run ? status.run.scan : null
-          var total = useTasks
-            ? (scan && typeof scan.total === 'number' ? scan.total : taskList.length)
-            : sessions.length
-          var taskDone = useTasks
-            ? taskList.filter(function (task) { return task.state === 'done' }).length
-            : 0
-          var pendingTasks = useTasks
-            ? taskList.filter(function (task) { return task.state !== 'done' }).length
-            : 0
-          var done = useTasks
-            ? Math.max(0, total - taskList.length) + taskDone
-            : sessions.filter(function (session) { return sessionPhase(session) === 'done' }).length
-          var planned = useTasks ? 0 : sessions.filter(function (session) { return sessionPhase(session) === 'planned' }).length
-          var deferred = useTasks
-            ? taskList.filter(function (task) { return task.state === 'deferred' }).length
-            : sessions.filter(function (session) { return sessionPhase(session) === 'deferred' }).length
-          var blockedCount = useTasks
-            ? taskList.filter(function (task) { return task.state === 'blocked' }).length
-            : sessions.filter(function (session) { return sessionPhase(session) === 'blocked' }).length
-          var failed = useTasks
-            ? taskList.some(function (task) { return task.state === 'failed' })
-            : sessions.some(function (session) { return sessionPhase(session) === 'failed' })
-          var running = status && status.running
-          var activeStage = sessions.map(sessionStage).find(isActiveStage)
-          var waitingStage = sessions.map(sessionStage).find(isWaitingStage)
-          var activeCount = sessions.filter(sessionOngoing).length
-          var headerStageLabel = stageLabel(activeStage) || stageLabel(waitingStage)
-          var lease = status && status.deviceLease
-          var leaseBlocked = lease && (lease.state === 'foreign' || lease.state === 'lost')
-          var title = failed ? '同步失败'
-            : blockedCount > 0 ? '需要处理'
-              : leaseBlocked ? '只读同步'
-                : running ? '正在同步'
-                  : waitingStage ? '等待处理'
-                    : deferred > 0 ? '部分待处理' : '同步完成'
-          var subtitle = failed ? '有会话未完成，已暂停'
-            : blockedCount > 0 ? blockedCount + ' 个会话历史分叉，已阻止继续写入'
-              : leaseBlocked ? leaseErrorText(lease)
-                : running ? (headerStageLabel !== ''
-                  ? headerStageLabel + ' · ' + activeCount + ' 个会话'
-                  : total === 0 ? '连接服务端…' : done + '/' + total + ' 个会话 · 端到端加密')
-                  : waitingStage ? (headerStageLabel + ' · ' + activeCount + ' 个会话')
-                    : deferred > 0 ? deferred + ' 个会话等待拉取/关闭/cwd 处理'
-                      : planned > 0 ? planned + ' 个会话待开始'
-                        : total === 0 ? '还没有同步记录'
-                          : done + '/' + total + ' 个会话 · ' + (status.lastSuccess ? formatAgo(status.lastSuccess) : '尚未成功')
-          if (useTasks) {
-            var phase = status.run ? status.run.phase : undefined
-            var scanChecked = scan && typeof scan.checked === 'number' ? scan.checked : done
-            title = failed ? '同步失败'
-              : blockedCount > 0 ? '需要处理'
-                : running ? (phase === 'scanning' ? '正在校验' : '正在同步')
-                  : deferred > 0 ? '部分待处理'
-                    : pendingTasks > 0 ? '等待同步' : '同步完成'
-            subtitle = failed ? '有任务未完成，已暂停'
-              : blockedCount > 0 ? blockedCount + ' 个会话历史分叉，已阻止继续写入'
-                : running
-                  ? (phase === 'scanning'
-                    ? '校验 ' + scanChecked + '/' + total
-                      + (scan && scan.currentSessionId ? ' · ' + sessionLabel(scan.currentSessionId) : '')
-                    : taskList.length + ' 个任务 · 端到端加密')
-                  : deferred > 0 ? deferred + ' 个任务等待处理'
-                    : pendingTasks > 0 ? '等待开始'
-                      : taskList.length > 0 ? '上次任务完成 · ' + taskDone + ' 个'
-                        : status.lastSuccess ? '上次成功 ' + formatAgo(status.lastSuccess) : '没有待同步任务'
-          }
-          var dot = statusDot(status)
-          function lanePercent(session, direction) {
-            if (sessionPhase(session) === 'done' || sessionPhase(session) === 'skipped') return 100
-            if (direction === undefined || direction === null) return 0
-            var terminal = direction.outcome === 'exec.succeeded' || direction.outcome === 'exec.partial'
-            var pct = terminal || direction.phase === 'exec.finished'
-              ? 100
-              : direction.totalEvents > 0
-                ? Math.max(0, Math.min(100, Math.round(direction.doneEvents / direction.totalEvents * 100)))
-                : 0
-            var key = session.sessionId + ':' + (direction.direction || '')
-            var previous = laneHighRef.current[key] || 0
-            pct = Math.max(previous, pct)
-            laneHighRef.current[key] = pct
-            return pct
-          }
-          var segments = useTasks
-            ? taskList.map(function (task) {
-              var bad = task.state === 'failed' || task.state === 'blocked'
-              var active = task.state === 'running' || task.state === 'checking'
-              var terminal = task.state === 'done'
-              var pct = terminal ? 100
-                : task.state === 'checking' ? 0
-                  : task.totalEvents > 0 ? Math.max(0, Math.min(100, Math.round(task.doneEvents / task.totalEvents * 100)))
-                    : task.progress > 0 ? Math.round(task.progress * 100) : 0
-              var className = 'dssync-seg' + (bad ? ' bad' : terminal ? ' done' : active ? ' run' : '')
-              return h('span', {
-                className: className,
-                key: task.sessionId,
-                title: sessionLabel(task.sessionId) + ' · ' + (task.direction === 'push' ? '上传 ' + pct + '%' : '下载 ' + pct + '%'),
-              },
-                h('i', {
-                  className: 'task ' + task.direction,
-                  style: task.direction === 'push'
-                    ? { left: '0', width: pct + '%' }
-                    : { right: '0', width: pct + '%' },
-                }))
-            })
-            : sessions.map(function (session) {
-              var execution = executionOfSession(session)
-              var bad = sessionPhase(session) === 'failed' || sessionPhase(session) === 'blocked'
-              var active = sessionPhase(session) === 'running'
-              var terminal = sessionPhase(session) === 'done' || sessionPhase(session) === 'skipped'
-              var pct = lanePercent(session, execution)
-              var push = execution.direction === 'push' ? pct : (terminal ? 100 : 0)
-              var pull = execution.direction === 'pull' ? pct : (terminal ? 100 : 0)
-              var pushDone = push >= 100
-              var className = 'dssync-seg'
-                + (bad ? ' bad' : terminal ? ' done' : active ? ' run' : '')
-                + (pushDone && !terminal ? ' push-done' : '')
-              return h('span', {
-                className: className,
-                key: session.sessionId,
-                title: sessionLabel(session.sessionId) + ' · 上传 ' + push + '% · 拉取 ' + pull + '%',
-              },
-              h('i', { className: 'push', style: { width: push + '%' } }),
-              h('i', { className: 'pull', style: { width: pull + '%' } }))
-            })
-          if (segments.length === 0) {
-            segments = [h('span', { className: 'dssync-seg' + (running ? ' run' : ''), key: 'empty' },
-              h('i', { className: 'push', style: { width: running ? '35%' : '0%' } }),
-              h('i', { className: 'pull', style: { width: '0%' } }))]
-          }
+          var running = !!(status && status.running)
+          var failed = view.failed
+          var blockedCount = view.blocked
+          var leaseBlocked = view.leaseBlocked
 
           function clearBlur() {
             if (blurTimer.current !== null) { clearTimeout(blurTimer.current); blurTimer.current = null }
@@ -646,225 +482,48 @@ window.__ModuleLoader__.load({
             setPinned(true)
           }
 
+          function openRow(row) {
+            var diagnosis = row.state === 'failed' || row.state === 'blocked' || row.state === 'deferred'
+            model.openDetail(row.sessionId, diagnosis ? 'diagnosis' : 'overview')
+          }
+
+          function renderTaskRow(row) {
+            var focused = focusSessionId === row.sessionId
+            return h('div', {
+              className: 'dssync-row' + (focused ? ' focus' : ''),
+              'data-session-id': row.sessionId,
+              'data-stage': row.stage,
+              'data-direction': row.direction,
+              style: { '--p': String(row.progress) },
+              role: 'button',
+              tabIndex: 0,
+              title: row.error || (row.title + (row.detail ? ' · ' + row.detail : '')),
+              'aria-label': row.title + ' · ' + row.stageText + (row.countText ? ' ' + row.countText : ''),
+              onClick: function (event) {
+                event.stopPropagation()
+                openRow(row)
+              },
+              onKeyDown: function (event) {
+                if (event.key !== 'Enter' && event.key !== ' ') return
+                event.preventDefault()
+                event.stopPropagation()
+                openRow(row)
+              },
+            },
+              h('div', { className: 'dssync-row-fill' }),
+              h('div', { className: 'dssync-row-beam' }),
+              h('div', { className: 'dssync-row-content' },
+                h('span', { className: 'dssync-row-arrow', 'aria-hidden': 'true' }, row.arrow),
+                h('span', { className: 'dssync-row-title' }, row.title),
+                h('span', { className: 'dssync-row-stage' }, row.stageText),
+                h('span', { className: 'dssync-row-count' }, row.countText)))
+          }
+
           var collapsed = !visible
           var openClass = open && !collapsed ? ' open' : ''
           var collapsedClass = collapsed ? ' collapsed' : ''
           var badClass = failed || blockedCount > 0 ? ' bad' : ''
-          function cwdActions(id) {
-            return [
-              h('button', {
-                className: 'dssync-mini', type: 'button', key: id + ':fix',
-                onClick: function (event) {
-                  event.stopPropagation()
-                  model.correctCwd(id).then(function (result) {
-                    if (!result || result.ok !== true) {
-                      model.toast((result && result.message) || '修正失败', true)
-                      return
-                    }
-                    model.toast(result.status === 'already-portable' ? '已在工作区内' : '已修正并同步 cwd')
-                  }).catch(function (error) { model.toast(errorText(error), true) })
-                },
-              }, '修正 cwd'),
-              h('button', {
-                className: 'dssync-mini', type: 'button', key: id + ':skip',
-                onClick: function (event) {
-                  event.stopPropagation()
-                  model.correctCwd(id, 'skip').then(function (result) {
-                    if (!result || result.ok !== true) {
-                      model.toast((result && result.message) || '导入失败', true)
-                      return
-                    }
-                    model.toast('已按原 cwd 导入')
-                  }).catch(function (error) { model.toast(errorText(error), true) })
-                },
-              }, '仍然导入'),
-            ]
-          }
-
-          function blockedActions(id, entry) {
-            function settle() {
-              model.resolveBlocked(id, 'ignore', entry && entry.createdAt, entry && entry.formatVersion).then(function (result) {
-                if (!result || result.ok !== true) {
-                  model.toast((result && result.error && result.error.message) || '处理失败', true)
-                  return
-                }
-                model.toast('已改为仅本地继续；远端事件不会并入')
-              }).catch(function (error) { model.toast(errorText(error), true) })
-            }
-            return [
-              h('button', {
-                className: 'dssync-mini', type: 'button', key: id + ':detail',
-                onClick: function (event) { event.stopPropagation(); model.openDetail(id, 'diagnosis') },
-              }, '详情'),
-              h('button', {
-                className: 'dssync-mini', type: 'button', key: id + ':ignore',
-                title: '保留本机版本，停止该会话同步；远端事件不会并入',
-                onClick: function (event) { event.stopPropagation(); settle() },
-              }, '仅本地继续'),
-              h('button', {
-                className: 'dssync-mini dssync-mini-danger', type: 'button', key: id + ':replace',
-                title: '备份本地后删除，并让远端重建同一会话',
-                onClick: function (event) {
-                  event.stopPropagation()
-                  model.prepareReplace(id).then(function (result) {
-                    if (!result || result.ok !== true) {
-                      model.toast((result && result.error && result.error.message) || '生成覆盖脚本失败', true)
-                    }
-                  }).catch(function (error) { model.toast(errorText(error), true) })
-                },
-              }, '接受远端'),
-            ]
-          }
-
-          function decisionActions(id, entry) {
-            return [
-              h('button', {
-                className: 'dssync-mini', type: 'button', key: id + ':detail',
-                onClick: function (event) { event.stopPropagation(); model.openDetail(id, 'diagnosis') },
-              }, '详情'),
-              h('button', {
-                className: 'dssync-mini', type: 'button', key: id + ':restore',
-                onClick: function (event) {
-                  event.stopPropagation()
-                  model.resolveBlocked(id, 'restore', entry.createdAt, entry.formatVersion).then(function (result) {
-                    if (!result || result.ok !== true) {
-                      model.toast((result && result.error && result.error.message) || '恢复失败', true)
-                      return
-                    }
-                    model.toast('已恢复分叉拦截')
-                  }).catch(function (error) { model.toast(errorText(error), true) })
-                },
-              }, '恢复同步'),
-              h('button', {
-                className: 'dssync-mini dssync-mini-danger', type: 'button', key: id + ':replace',
-                title: '备份本地后删除，并让远端重建同一会话',
-                onClick: function (event) {
-                  event.stopPropagation()
-                  model.prepareReplace(id).then(function (result) {
-                    if (!result || result.ok !== true) {
-                      model.toast((result && result.error && result.error.message) || '生成覆盖脚本失败', true)
-                    }
-                  }).catch(function (error) { model.toast(errorText(error), true) })
-                },
-              }, '接受远端'),
-            ]
-          }
-
-          var rows = sessions.map(function (session) {
-            var blockedEntry = blockedEntryOf(session)
-            var decisionEntry = decisionEntryOf(session)
-            var isBlocked = blockedEntry !== null
-            var isResolved = decisionEntry !== null
-            var decisionTag = isResolved ? '仅本地' : ''
-            var relation = relationOfSession(session)
-            var execution = executionOfSession(session)
-            var executionError = execution.error || {}
-            var stage = sessionStage(session)
-            var waitingStage = isWaitingStage(stage) || execution.outcome === 'exec.write-owned'
-            var stageText = stage === 'done' || stage === 'failed' ? '' : stageLabel(stage)
-            var tag = isBlocked ? '分叉'
-              : isResolved ? decisionTag
-                : execution.outcome === 'exec.failed' ? '失败'
-                  : execution.outcome === 'exec.write-owned' ? '会话已被 DSH 打开'
-                    : execution.outcome === 'exec.partial' ? '尾部待继续'
-                      : execution.outcome === 'exec.blocked' ? '被阻塞'
-                        : execution.phase === 'exec.running' && stageText !== '' ? stageText
-                          : relation === 'plan.local-ahead' ? '本地领先'
-                            : relation === 'plan.remote-ahead' ? '远端领先'
-                              : relation === 'plan.local-missing' ? '待拉取'
-                                : relation === 'plan.remote-missing' ? '待上传'
-                                  : relation === 'plan.workspace-unmapped' ? '待映射'
-                                    : relation === 'plan.remote-deleted' ? '远端已删除'
-                                      : relation === 'plan.in-sync' ? '已同步'
-                                        : execution.phase === 'exec.queued' || execution.phase === 'exec.holding'
-                                          ? (stageText || '待开始')
-                                          : waitingStage ? (stageText || '等待')
-                                            : session.live ? '已加载'
-                                              : session.cwdPending ? 'cwd 外' : '等待'
-            var counts = []
-            var liveRunning = execution.phase === 'exec.running'
-            if (execution.direction === 'push' && execution.totalEvents > 0
-              && (liveRunning || execution.doneEvents > 0)) {
-              counts.push('↑ ' + execution.doneEvents + '/' + execution.totalEvents)
-            } else if (session.pending && session.pending.upload > 0) {
-              counts.push('↑ ' + session.pending.upload)
-            }
-            if (execution.direction === 'pull' && execution.totalEvents > 0
-              && (liveRunning || execution.doneEvents > 0)) {
-              var pullText = '↓ ' + execution.doneEvents + '/' + execution.totalEvents
-              if (!liveRunning && session.pending && session.pending.download > 0) {
-                pullText += '（待 ' + session.pending.download + '）'
-              }
-              counts.push(pullText)
-            } else if (session.pending && session.pending.download > 0) {
-              counts.push('↓ ' + session.pending.download)
-            }
-            if (session.compression === 'zstd') counts.push('zstd')
-            else if (session.compression === 'mixed') counts.push('zstd 混合')
-            var attention = tag === '远端领先' || tag === '已加载' || tag === '待映射' || tag === 'cwd 外'
-            var queued = tag === '本地领先' || tag === '远端领先' || tag === '待拉取' || tag === '待上传'
-            var stateClass = isBlocked || execution.outcome === 'exec.failed' ? 'bad'
-              : relation === 'plan.in-sync' || relation === 'plan.remote-deleted' || isResolved ? 'ok'
-                : waitingStage || queued ? 'waiting'
-                  : execution.phase === 'exec.running' || execution.phase === 'exec.queued'
-                    || execution.phase === 'exec.holding' || attention ? 'run' : ''
-            return h('div', {
-              className: 'dssync-rowline' + (focusSessionId === session.sessionId ? ' focus' : ''),
-              key: session.sessionId,
-              'data-session-id': session.sessionId,
-            },
-              h('span', { className: 'dssync-st ' + stateClass }),
-              h('span', { className: 'name' }, sessionLabel(session.sessionId)),
-              counts.length > 0 ? h('span', { className: 'dssync-events' }, counts.join(' · ')) : null,
-              h('span', { className: 'tag' }, tag),
-              isBlocked ? h('span', { className: 'dssync-warn', title: '本地与远端历史已分叉，已阻止继续写入' }, '已阻止') : null,
-              isBlocked ? blockedActions(session.sessionId, blockedEntry) : null,
-              isResolved ? h('span', { className: 'dssync-warn', title: decisionEntry.message }, decisionTag) : null,
-              isResolved ? decisionActions(session.sessionId, decisionEntry) : null,
-              !isBlocked && !isResolved && execution.outcome === 'exec.failed'
-                ? h('button', {
-                  className: 'dssync-mini', type: 'button', key: session.sessionId + ':detail',
-                  onClick: function (event) { event.stopPropagation(); model.openDetail(session.sessionId, 'diagnosis') },
-                }, '详情')
-                : null,
-              !isBlocked && !isResolved && session.cwdPending ? h('span', {
-                className: 'dssync-warn', title: '最后 cwd 在工作区外，跨设备可能无法正确恢复',
-              }, 'cwd 外') : null,
-              !isBlocked && !isResolved && session.cwdPending ? cwdActions(session.sessionId) : null)
-          })
-
-          function renderTaskRow(task, taskScan) {
-            var totalEvents = task.totalEvents || 0
-            var doneEvents = task.doneEvents || 0
-            var stageText = stageLabel(task.stage)
-            var tag = task.state === 'checking' ? '校验中'
-              : task.state === 'done' ? '完成'
-                : task.state === 'blocked' ? '分叉'
-                  : task.state === 'failed' ? '失败'
-                    : task.state === 'deferred' ? '等待'
-                      : task.state === 'running'
-                        ? (stageText || (task.direction === 'push' ? '上传中' : '下载中'))
-                        : task.direction === 'push' ? '待上传' : '待拉取'
-            var counts = totalEvents > 0 && task.state !== 'checking'
-              ? [(task.direction === 'push' ? '↑ ' : '↓ ') + doneEvents + '/' + totalEvents]
-              : []
-            var stateClass = task.state === 'failed' || task.state === 'blocked' ? 'bad'
-              : task.state === 'done' ? 'ok'
-                : task.state === 'running' || task.state === 'checking' ? 'run'
-                  : task.state === 'deferred' ? 'waiting' : ''
-            return h('div', {
-              className: 'dssync-rowline' + (taskScan && taskScan.currentSessionId === task.sessionId ? ' focus' : ''),
-              'data-session-id': task.sessionId,
-            },
-              h('span', { className: 'dssync-st ' + stateClass }),
-              h('span', { className: 'name' }, sessionLabel(task.sessionId)),
-              counts.length > 0 ? h('span', { className: 'dssync-events' }, counts.join(' · ')) : null,
-              h('span', { className: 'tag' }, tag),
-              task.error ? h('button', {
-                className: 'dssync-mini', type: 'button', title: task.error,
-                onClick: function (event) { event.stopPropagation(); model.openDetail(task.sessionId, 'diagnosis') },
-              }, '详情') : null)
-          }
+          var dot = statusDot(status)
 
           var head = h('div', {
             className: 'dssync-bubble-head', role: 'button', tabIndex: 0,
@@ -878,13 +537,13 @@ window.__ModuleLoader__.load({
           },
           h('button', {
             className: 'dssync-cloud', type: 'button', title: collapsed ? '展开会话同步' : '收起为图标',
-            'aria-label': collapsed ? '展开会话同步' : '收起会话同步',
+            'aria-label': collapsed ? '展开会话同步' : '收起同步会话',
             onClick: function (event) { event.stopPropagation(); onIcon() },
           }, cloudIcon(), h('span', { className: 'dssync-dot ' + dot })),
           h('div', { className: 'dssync-label' },
-            h('b', null, title),
-            h('span', null, subtitle)),
-          h('span', { className: 'dssync-count' }, done + '/' + total),
+            h('b', null, view.title),
+            h('span', null, view.subtitle)),
+          h('span', { className: 'dssync-count' }, h('b', null, view.done), h('span', null, '/' + view.total)),
           h('button', {
             className: 'dssync-chev', type: 'button', 'aria-label': open ? '收起同步会话列表' : '展开同步会话列表',
             'aria-expanded': open, onClick: onListToggle,
@@ -897,33 +556,32 @@ window.__ModuleLoader__.load({
                 ref: panelRef,
                 onWheel: pauseFollowOnUserScroll,
                 onTouchMove: pauseFollowOnUserScroll,
-              }, useTasks
-                ? h(AnimatedTaskRows, {
-                  tasks: taskList, scan: scan, renderRow: renderTaskRow,
-                  empty: taskList.length === 0
-                    ? h('div', { className: 'dssync-note dssync-idle' }, syncIdleLine(new Date(), idleTick, status ? status.lastSuccess : null))
-                    : undefined,
-                })
-                : rows.length > 0
-                  ? rows
-                  : h('div', { className: 'dssync-note dssync-idle' }, syncIdleLine(new Date(), idleTick, status ? status.lastSuccess : null))),
-              leaseBlocked ? h('div', { className: 'dssync-error' }, leaseErrorText(lease)) : null,
+              }, h(AnimatedTaskRows, {
+                tasks: view.rows,
+                scan: view.scan,
+                renderRow: renderTaskRow,
+                empty: view.rows.length === 0
+                  ? h('div', { className: 'dssync-note dssync-idle' }, syncIdleLine(new Date(), idleTick, status ? status.lastSuccess : null))
+                  : undefined,
+              })),
+              leaseBlocked ? h('div', { className: 'dssync-error' }, view.leaseText) : null,
               status && status.lastError ? h('div', { className: 'dssync-error' }, status.lastError.message + (status.retryCount > 0 ? ' · 已重试 ' + status.retryCount + ' 次' : '')) : null,
               h('div', { className: 'dssync-foot' },
-                h('span', null, running ? '正在同步…' : failed ? '已暂停' : blockedCount > 0 ? '有分叉待处理' : deferred > 0 ? '有会话待处理' : planned > 0 ? '等待开始' : '全部完成'),
+                h('span', null, view.footerText),
                 h('span', { className: 'spacer' }),
                 !follow && focusSessionId !== null
                   ? h('button', { className: 'dssync-mini', type: 'button', onClick: resumeFollow }, '回到当前同步')
                   : null,
-                h('button', { className: 'dssync-mini', type: 'button', disabled: syncing || running, 'aria-busy': syncing, onClick: triggerSync }, syncing || running ? '同步中…' : '立即同步'),
+                h('button', {
+                  className: 'dssync-mini' + (syncing || running ? '' : ' primary'),
+                  type: 'button', disabled: syncing || running, 'aria-busy': syncing, onClick: triggerSync,
+                }, syncing || running ? '同步中…' : '立即同步'),
                 h('button', { className: 'dssync-mini', type: 'button', onClick: props.openSettings }, '设置'))))
 
           var bubble = h('div', { className: 'dssync-bubble' + openClass + collapsedClass + badClass, 'aria-live': 'polite' },
             head,
-            h('div', { className: 'dssync-segbar', 'aria-hidden': 'true' },
-              h('span', { className: 'dssync-seg-end', title: '本机' }, computerIcon()),
-              h('span', { className: 'dssync-seg-track' }, segments),
-              h('span', { className: 'dssync-seg-end remote', title: '服务端' }, serverIcon())),
+            h('div', { className: 'dssync-aggregate' + (view.overallShow ? ' on' : ''), 'aria-hidden': 'true' },
+              h('i', { style: { width: view.overallPercent + '%' } })),
             panel)
 
           var wrap = h('div', {

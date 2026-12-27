@@ -20,6 +20,7 @@ window.__ModuleLoader__.load({
     './client.settings.js',
     './client.onboarding.js',
     './client.detail.js',
+    './client.bubble-view.js',
     './client.bubble.js',
     './client.bar.js',
     './client.notes.js',
@@ -38,11 +39,12 @@ window.__ModuleLoader__.load({
       settings: './client.settings.js',
       onboarding: './client.onboarding.js',
       detail: './client.detail.js',
+      bubbleView: './client.bubble-view.js',
       bubble: './client.bubble.js',
       bar: './client.bar.js',
       notes: './client.notes.js',
     }
-    var ORDER = ['runtime', 'helpers', 'styles', 'sessionState', 'model', 'ui', 'workspace', 'settingsPanels', 'settings', 'onboarding', 'detail', 'bubble', 'bar', 'notes']
+    var ORDER = ['runtime', 'helpers', 'styles', 'sessionState', 'model', 'ui', 'workspace', 'settingsPanels', 'settings', 'onboarding', 'detail', 'bubbleView', 'bubble', 'bar', 'notes']
 
     function compose(loaded) {
       var modules = {}

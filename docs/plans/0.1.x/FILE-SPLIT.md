@@ -1,6 +1,6 @@
 # 0.1.x 大文件拆分：engine.ts 与 client/index.js
 
-> 状态：客户端拆分已验证（2026-12-27）：纯搬运与包内分块已通过自动化检查、真实页面回归和旧宿主实机测试，未发现问题。新气泡 API/视图与 engine 拆分尚未实施，engine 本轮明确不做。
+> 状态：客户端拆分与新气泡视图已实现（2026-12-27）：纯搬运与包内分块已通过自动化检查、真实页面回归和旧宿主实机测试；新气泡 API/视图已通过自动检查，真实页面手动回归待确认。engine 拆分尚未实施，本轮明确不做。
 > 来源：2026-11-22 session-191 对插件的评审建议（turn 73–78），2026-12-27 恢复整理；本文按当前代码状态整理，不是完成审计。
 > 相关：[0.1.x 计划](README.md)、[会话状态分层与重构](../0.2.0-STATE-REFACTOR.md)。
 > 排期修正：这不是等到 0.2.0 的工作；现在就作为 0.1.x 之后的插件侧重构立即实施（先定气泡 API，再拆 client；engine 纯搬运单独提交）。
@@ -241,9 +241,9 @@ deriveBubbleView({ status, setup, titleOf, now })
 
 **2026-12-27 进展：**
 
-- 已完成：步骤 2（手写分块兼容加载，采用上面的入口 `require.async` 组装方案）、步骤 3 的 styles 纯拆出、步骤 5 model/helpers/session-state、步骤 6 其他 views 拆分；
-- 未做：新 Bubble API/视图与 `.push/.pull` 清理（步骤 1、3 剩余、4）、engine 拆分（步骤 7，本轮明确不做）、步骤 8 清理；
-- 当前 `client/index.js` 530 行，14 个分块最大 `client.detail.js` 1138 行，均 `<1500`；未引入打包依赖。
+- 已完成：步骤 1（`deriveBubbleView` 纯视图模型与单测）、步骤 2（手写分块兼容加载，采用上面的入口 `require.async` 组装方案）、步骤 3（styles 纯拆出并清理旧 `.push/.pull` 布局规则）、步骤 4（新逐会话卡片 Bubble 视图）、步骤 5 model/helpers/session-state、步骤 6 其他 views 拆分；
+- 未做：engine 拆分（步骤 7，本轮明确不做）、步骤 8 其余全局死代码清理；
+- 当前 `client/index.js` 532 行，15 个分块最大 `client.detail.js` 1137 行，均 `<1500`；未引入打包依赖。
 - 开发者已实测真实 DSH 页面加载及旧版本路径，未发现拆分相关问题。
 
 ## 6. 验收
@@ -256,9 +256,9 @@ deriveBubbleView({ status, setup, titleOf, now })
 
 **当前验证状态（2026-12-27）：**
 
-- 已通过：`pnpm run typecheck:plugin`、`pnpm run test:plugin`（276 项）、`pnpm run test:integration`（35 项）、客户端全部 `node --check`、`client-chunks.test.mjs`、`client-open-guard.test.mjs`（新/旧加载器两种模式）；
+- 已通过：`pnpm run typecheck:plugin`、`pnpm run test:plugin`（281 项）、`pnpm run test:integration`（35 项）、客户端全部 `node --check`、`client-bubble-view.test.mjs`（`deriveBubbleView`）、`client-chunks.test.mjs`、`client-open-guard.test.mjs`（新/旧加载器两种模式）；
 - 已通过：开发者在真实 DSH 环境手动回归（含旧版 DSH 源码 `0.2.1-rc.1` 与隔离 npm `0.2.2-rc.1` 的安装、加载路径），未发现问题；
-- 未做：气泡新视图；engine 拆分本轮明确不做。
+- 待确认：新气泡视图的真实页面视觉与交互手动回归；engine 拆分本轮明确不做。
 
 ## 7. 暂不做 / 待拍板
 
