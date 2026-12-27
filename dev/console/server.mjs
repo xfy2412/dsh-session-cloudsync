@@ -9,11 +9,11 @@
  *   - 提供 /api/log/:side 接收插件 debug sink 的结构化日志；
  *   - 通过 SSE 把日志推给页面。
  *
- * 只绑定 127.0.0.1；所有实例目录都在 <repo>/.tmp/dev-console/ 内。
+ * 只绑定 127.0.0.1；实例目录在 <repo>/.tmp/dev-console/ 内，版本运行时目录由开发者本地配置。
  */
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -23,6 +23,10 @@ import { runScenario, scenarioList } from './scenarios.mjs'
 const here = dirname(fileURLToPath(import.meta.url))
 const repoRoot = resolve(here, '..', '..')
 const tempRoot = join(repoRoot, '.tmp', 'dev-console')
+const versionStateRoot = join(tempRoot, 'versions')
+const versionSettingsFile = join(versionStateRoot, 'settings.json')
+const versionRuntimeFile = join(versionStateRoot, 'runtime-state.json')
+const defaultVersionDir = '.tmp/dev-console/versions'
 const pluginDir = join(repoRoot, 'packages', 'plugin')
 const pluginBuild = join(pluginDir, 'scripts', 'build.mjs')
 const serverEntry = join(repoRoot, 'packages', 'server', 'src', 'index.ts')
@@ -117,6 +121,18 @@ const sides = new Map()
 
 let buildPromise
 
+/** DSH 版本运行时注册表与本地选择；全部只写本地忽略目录。 */
+const versionRuntimes = new Map()
+const versionJobs = new Map()
+let versionSettings = {
+  versionsDir: defaultVersionDir,
+  sourceRepo: '',
+  sourceFallbackRemote: '',
+}
+let versionSelected = { a: 'global', b: 'global' }
+let versionLastRun = { a: null, b: null }
+let globalVersion = null
+
 /**
  * 造一侧的运行状态。
  * @param {'a'|'b'} id - 侧标识。
@@ -143,11 +159,15 @@ function makeSide(id, label, port) {
     preparing: null,
     stopping: false,
     tokenTimer: null,
+    runtimeKey: 'global',
+    installedRuntime: null,
+    runtimeAtLaunch: null,
   }
 }
 
 sides.set('a', makeSide('a', 'A', sidePorts.a))
 sides.set('b', makeSide('b', 'B', sidePorts.b))
+loadVersionState()
 
 /** 写 JSON 响应。 */
 function json(res, status, body) {
@@ -197,8 +217,9 @@ function clean(text) {
 
 /** 从 host 输出推测级别。 */
 function levelOf(text) {
-  if (/\b(error|fatal|exception|unhandled|failed|失败)\b/iu.test(text)) return 'error'
-  if (/\b(warn|warning|警告)\b/iu.test(text)) return 'warn'
+  const withoutZeroCounts = String(text).replace(/\b(?:0|no)\s+(?:failed|failures?|errors?)\b/giu, '')
+  if (/\b(error|fatal|exception|unhandled|failed|失败)\b/iu.test(withoutZeroCounts)) return 'error'
+  if (/\b(warn|warning|警告)\b/iu.test(withoutZeroCounts)) return 'warn'
   return 'info'
 }
 
@@ -241,9 +262,9 @@ function appendLog(side, level, message, source = 'host') {
  * @param {number} timeoutMs - 超时。
  * @returns {Promise<{ code: number, stdout: string, stderr: string }>}
  */
-function capture(command, args, env = { ...process.env }, timeoutMs = 30_000) {
+function capture(command, args, env = { ...process.env }, timeoutMs = 30_000, cwd = repoRoot) {
   return new Promise((resolvePromise) => {
-    const child = spawn(command, args, { cwd: repoRoot, env, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(command, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] })
     let stdout = ''
     let stderr = ''
     let settled = false
@@ -604,6 +625,362 @@ async function stopSyncServer() {  const child = sync.child
 }
 
 
+/** 带 HTTP 状态码的错误。 */
+function httpError(statusCode, message, extra = {}) {
+  const error = new Error(message)
+  error.statusCode = statusCode
+  Object.assign(error, extra)
+  return error
+}
+
+/** 一侧是否处于准备、启动、运行或停止中。 */
+function versionSideActive(side) {
+  return side.preparing !== null
+    || side.stopping === true
+    || (side.child !== null && side.child.exitCode === null)
+    || ['preparing', 'starting', 'running', 'stopping'].includes(side.status)
+    || side.setup === 'preparing'
+}
+
+function anyVersionSideActive() {
+  for (const side of sides.values()) if (versionSideActive(side)) return true
+  return false
+}
+
+function versionInstallBusy() {
+  for (const job of versionJobs.values()) if (job.status === 'installing') return true
+  return false
+}
+
+/** 版本管理入口统一要求 A/B 都完全停止。 */
+function assertNoRunningInstances() {
+  for (const side of sides.values()) {
+    if (versionSideActive(side)) {
+      throw httpError(409, `请先停止实例 ${side.label}，等待其完全退出后再管理 DSH 版本`)
+    }
+  }
+}
+
+function assertNoVersionInstall() {
+  if (versionInstallBusy()) throw httpError(409, '已有 DSH 版本安装/构建任务进行中，请等待完成')
+}
+
+/** 把任意输入变成可安全用作单级目录名的片段。 */
+function versionDirPart(value) {
+  return String(value).trim().replace(/[^A-Za-z0-9._-]+/gu, '_').replace(/^\.+$/u, '_') || '_'
+}
+
+function resolveVersionSettingPath(value) {
+  const text = typeof value === 'string' ? value.trim() : ''
+  return text === '' ? '' : resolve(repoRoot, text)
+}
+
+function versionRootFor() {
+  return resolveVersionSettingPath(versionSettings.versionsDir)
+}
+
+function pathInside(root, target) {
+  if (root === '' || target === '') return false
+  const rootResolved = resolve(root)
+  const targetResolved = resolve(target)
+  const prefix = rootResolved.endsWith(sep) ? rootResolved : `${rootResolved}${sep}`
+  if (process.platform === 'win32') {
+    return targetResolved !== rootResolved && targetResolved.toLowerCase().startsWith(prefix.toLowerCase())
+  }
+  return targetResolved !== rootResolved && targetResolved.startsWith(prefix)
+}
+
+function assertManagedVersionDir(kind, dir) {
+  const root = versionRootFor(kind)
+  if (root === '') throw httpError(400, '请先配置版本保存目录')
+  if (!pathInside(root, dir)) throw httpError(400, `拒绝操作配置根目录之外的路径：${dir}`)
+  if (!existsSync(root)) return
+  const rootReal = realpathSync(root)
+  let probe = resolve(dir)
+  while (!existsSync(probe)) {
+    const parent = dirname(probe)
+    if (parent === probe || probe === root) break
+    probe = parent
+  }
+  if (existsSync(probe) && (probe === root || pathInside(root, probe))) {
+    const probeReal = realpathSync(probe)
+    if (probeReal !== rootReal && !pathInside(rootReal, probeReal)) {
+      throw httpError(400, `拒绝操作符号链接跳出的路径：${dir}`)
+    }
+  }
+}
+
+function versionRuntimeDir(record) {
+  const root = versionRootFor(record.kind)
+  if (root === '') return ''
+  return record.kind === 'npm'
+    ? join(root, 'npm', versionDirPart(record.spec))
+    : join(root, 'source', versionDirPart(record.spec))
+}
+
+function versionRuntimeAvailable(record) {
+  const dir = versionRuntimeDir(record)
+  if (dir === '') return false
+  if (!pathInside(versionRootFor(record.kind), dir)) return false
+  if (record.kind === 'npm') {
+    return existsSync(join(dir, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js'))
+  }
+  if (record.kind === 'source') {
+    return existsSync(join(dir, 'apps', 'cli', 'src', 'bin.ts'))
+      && existsSync(join(dir, 'node_modules', 'tsx'))
+  }
+  return false
+}
+
+function versionRuntimeForSide(side) {
+  const key = side.runtimeKey || 'global'
+  if (key === 'global') {
+    return {
+      key: 'global', kind: 'global', label: '当前全局包', version: globalVersion,
+      command: 'dsh', prefixArgs: [], cwd: repoRoot,
+    }
+  }
+  const record = versionRuntimes.get(key)
+  if (record === undefined) throw httpError(409, `DSH 版本不存在：${key}`)
+  if (!versionRuntimeAvailable(record)) throw httpError(409, `DSH 版本不可用：${record.label || key}（版本目录缺失或尚未构建完成）`)
+  if (record.kind === 'npm') {
+    return {
+      key, kind: 'npm', label: record.label || `npm ${record.spec}`, version: record.version || null,
+      command: process.execPath,
+      prefixArgs: [join(versionRuntimeDir(record), 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js')],
+      cwd: repoRoot,
+    }
+  }
+  return {
+    key, kind: 'source', label: record.label || `源码 ${record.spec}`, version: record.version || null,
+    command: process.execPath,
+    prefixArgs: ['--import', 'tsx/esm', 'apps/cli/src/bin.ts'],
+    cwd: versionRuntimeDir(record),
+  }
+}
+
+function parseDshVersion(value) {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/u.exec(String(value || '').trim())
+  if (match === null) return null
+  return {
+    major: Number(match[1]), minor: Number(match[2]), patch: Number(match[3]),
+    pre: match[4] === undefined ? [] : match[4].split('.'),
+  }
+}
+
+/** 比较 semver；任一方无法解析时返回 null。 */
+function compareDshVersions(left, right) {
+  const a = parseDshVersion(left)
+  const b = parseDshVersion(right)
+  if (a === null || b === null) return null
+  for (const key of ['major', 'minor', 'patch']) {
+    if (a[key] !== b[key]) return a[key] < b[key] ? -1 : 1
+  }
+  if (a.pre.length === 0 && b.pre.length === 0) return 0
+  if (a.pre.length === 0) return 1
+  if (b.pre.length === 0) return -1
+  for (let index = 0; index < Math.max(a.pre.length, b.pre.length); index += 1) {
+    const x = a.pre[index]
+    const y = b.pre[index]
+    if (x === undefined) return -1
+    if (y === undefined) return 1
+    if (x === y) continue
+    const xNumeric = /^\d+$/u.test(x)
+    const yNumeric = /^\d+$/u.test(y)
+    if (xNumeric && yNumeric) return Number(x) < Number(y) ? -1 : 1
+    if (xNumeric !== yNumeric) return xNumeric ? -1 : 1
+    return x < y ? -1 : 1
+  }
+  return 0
+}
+
+function downgradeInfoForSide(side) {
+  const last = versionLastRun[side.id]
+  if (!last || typeof last !== 'object') return null
+  let runtime
+  try {
+    runtime = versionRuntimeForSide(side)
+  } catch {
+    return null
+  }
+  const fromVersion = typeof last.version === 'string' ? last.version : ''
+  const toVersion = typeof runtime.version === 'string' ? runtime.version : ''
+  if (fromVersion !== '' && toVersion !== '' && fromVersion === toVersion) return null
+  const compared = compareDshVersions(toVersion, fromVersion)
+  const needsConfirm = fromVersion === '' || toVersion === '' || compared === null || compared < 0
+  if (!needsConfirm) return null
+  const token = `version-downgrade|${side.id}|${last.runtimeKey || ''}|${fromVersion}|${runtime.key}|${toVersion}`
+  return {
+    side: side.id,
+    from: { runtimeKey: last.runtimeKey || null, version: fromVersion || null },
+    to: { runtimeKey: runtime.key, version: toVersion || null, label: runtime.label },
+    unresolved: fromVersion === '' || toVersion === '' || compared === null,
+    token,
+  }
+}
+
+function listVersionEntries() {
+  const entries = [{
+    key: 'global',
+    kind: 'global',
+    label: '当前全局包',
+    spec: 'dsh',
+    version: globalVersion,
+    available: true,
+    status: 'ready',
+    detail: 'PATH 中的 dsh',
+  }]
+  for (const [key, record] of versionRuntimes) {
+    const available = versionRuntimeAvailable(record)
+    entries.push({
+      key,
+      kind: record.kind,
+      label: record.label || key,
+      spec: record.spec,
+      version: record.version || null,
+      available,
+      status: available ? 'ready' : 'missing',
+      dir: versionRuntimeDir(record) || null,
+      repository: record.repository || null,
+      commit: record.commit || null,
+      fallbackRemoteUsed: record.fallbackRemoteUsed || null,
+    })
+  }
+  for (const [key, job] of versionJobs) {
+    if (versionRuntimes.has(key)) continue
+    entries.push({
+      key,
+      kind: job.kind,
+      label: job.label,
+      spec: job.spec,
+      version: null,
+      available: false,
+      status: job.status,
+      error: job.error || null,
+      phase: job.phase || null,
+      startedAt: job.startedAt || null,
+    })
+  }
+  return entries
+}
+
+function versionSnapshot() {
+  const installing = versionInstallBusy()
+  return {
+    settings: { ...versionSettings },
+    entries: listVersionEntries(),
+    installing,
+    canManage: !anyVersionSideActive() && !installing,
+    globalVersion,
+  }
+}
+
+function sideVersionState(side) {
+  const key = side.runtimeKey || 'global'
+  let label = '当前全局包'
+  let version = globalVersion
+  let ready = true
+  if (key !== 'global') {
+    const record = versionRuntimes.get(key)
+    if (record === undefined) {
+      label = key
+      version = null
+      ready = false
+    } else {
+      label = record.label || key
+      version = record.version || null
+      ready = versionRuntimeAvailable(record)
+    }
+  }
+  return {
+    runtimeKey: key,
+    runtimeLabel: label,
+    runtimeVersion: version,
+    runtimeReady: ready,
+    lastRun: versionLastRun[side.id] || null,
+  }
+}
+
+function loadVersionState() {
+  const savedSettings = readJson(versionSettingsFile)
+  if (savedSettings !== undefined && savedSettings !== null && typeof savedSettings === 'object') {
+    for (const key of Object.keys(versionSettings)) {
+      if (typeof savedSettings[key] === 'string') versionSettings[key] = savedSettings[key]
+    }
+  }
+  const saved = readJson(versionRuntimeFile)
+  if (saved !== undefined && saved !== null && typeof saved === 'object') {
+    if (saved.selected !== undefined && saved.selected !== null && typeof saved.selected === 'object') {
+      for (const id of ['a', 'b']) {
+        if (typeof saved.selected[id] === 'string' && saved.selected[id] !== '') versionSelected[id] = saved.selected[id]
+      }
+    }
+    if (saved.lastRun !== undefined && saved.lastRun !== null && typeof saved.lastRun === 'object') {
+      for (const id of ['a', 'b']) {
+        const record = saved.lastRun[id]
+        if (record !== undefined && record !== null && typeof record === 'object') {
+          versionLastRun[id] = {
+            runtimeKey: typeof record.runtimeKey === 'string' ? record.runtimeKey : null,
+            version: typeof record.version === 'string' ? record.version : null,
+            at: typeof record.at === 'number' ? record.at : null,
+          }
+        }
+      }
+    }
+    if (saved.runtimes !== undefined && saved.runtimes !== null && typeof saved.runtimes === 'object') {
+      for (const [key, record] of Object.entries(saved.runtimes)) {
+        if (record === null || typeof record !== 'object') continue
+        if (record.kind !== 'npm' && record.kind !== 'source') continue
+        if (typeof record.spec !== 'string' || record.spec.trim() === '') continue
+        versionRuntimes.set(key, {
+          key,
+          kind: record.kind,
+          spec: record.spec,
+          label: typeof record.label === 'string' ? record.label : key,
+          version: typeof record.version === 'string' ? record.version : null,
+          repository: typeof record.repository === 'string' ? record.repository : null,
+          commit: typeof record.commit === 'string' ? record.commit : null,
+          fallbackRemoteUsed: typeof record.fallbackRemoteUsed === 'string' ? record.fallbackRemoteUsed : null,
+          installedAt: typeof record.installedAt === 'number' ? record.installedAt : null,
+        })
+      }
+    }
+  }
+  if (versionSettings.versionsDir.trim() === '') versionSettings.versionsDir = defaultVersionDir
+  for (const side of sides.values()) {
+    const selected = versionSelected[side.id] || 'global'
+    side.runtimeKey = selected === 'global' || versionRuntimes.has(selected) ? selected : 'global'
+    versionSelected[side.id] = side.runtimeKey
+  }
+}
+
+function saveVersionSettings() {
+  mkdirSync(versionStateRoot, { recursive: true })
+  writeFileSync(versionSettingsFile, `${JSON.stringify(versionSettings, null, 2)}\n`)
+}
+
+function saveVersionRuntimeState() {
+  mkdirSync(versionStateRoot, { recursive: true })
+  writeFileSync(versionRuntimeFile, `${JSON.stringify({
+    selected: versionSelected,
+    lastRun: versionLastRun,
+    runtimes: Object.fromEntries(versionRuntimes),
+  }, null, 2)}\n`)
+}
+
+function ensureWorkspaceOverlay(side) {
+  const overlay = join(dirname(side.home), 'overlay.yml')
+  mkdirSync(dirname(overlay), { recursive: true })
+  writeFileSync(overlay, [
+    '# 由 dev/console 生成：把该侧首次使用的工作区限制在临时目录内。',
+    '- id: workspace-controller',
+    '  config:',
+    `    documentsDirectory: '${side.documents.replace(/\\/gu, '/')}'`,
+    '',
+  ].join('\n'))
+  return overlay
+}
+
 /** 判断路径在控制台临时根内。 */
 function insideTempRoot(path) {
   const resolved = resolve(path)
@@ -640,6 +1017,10 @@ async function cleanData(request) {
     side.status = 'idle'
     side.setup = 'unknown'
     side.lastError = null
+    side.installedRuntime = null
+    side.runtimeAtLaunch = null
+    versionLastRun[side.id] = null
+    saveVersionRuntimeState()
     side.buffers = { stdout: '', stderr: '' }
     side.tokenSince = 0
     clearSideLogs(side)
@@ -764,6 +1145,8 @@ async function resetSideForScenario(side) {
   side.url = null
   side.status = 'idle'
   side.setup = 'unknown'
+  side.installedRuntime = null
+  side.runtimeAtLaunch = null
   await prepareSide(side)
 }
 
@@ -900,16 +1283,20 @@ function quoteCmd(value) {
  * @param {string[]} args - 参数。
  * @param {NodeJS.ProcessEnv} env - 环境。
  * @param {number} timeoutMs - 超时。
+ * @param {{ cwd?: string, source?: string }} options - 工作目录与日志来源。
  * @returns {Promise<number>} 退出码。
  */
-function runProcess(side, command, args, env, timeoutMs = 180_000) {
+function runProcess(side, command, args, env, timeoutMs = 180_000, options = {}) {
   return new Promise((resolvePromise) => {
-    appendLog(side, 'info', `$ ${command} ${args.join(' ')}`, 'setup')
+    const cwd = options.cwd ?? repoRoot
+    const source = options.source ?? 'setup'
+    appendLog(side, 'info', `$ ${command} ${args.join(' ')}`, source)
     const child = spawn(command, args, {
-      cwd: repoRoot,
+      cwd,
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
+    if (typeof options.onChild === 'function') options.onChild(child)
     let settled = false
     const finish = (code) => {
       if (settled) return
@@ -919,13 +1306,13 @@ function runProcess(side, command, args, env, timeoutMs = 180_000) {
     }
     const collect = (stream) => (chunk) => {
       for (const line of clean(chunk.toString('utf8')).split('\n')) {
-        if (line.trim() !== '') appendLog(side, levelOf(line), line, `setup:${stream}`)
+        if (line.trim() !== '') appendLog(side, levelOf(line), line, `${source}:${stream}`)
       }
     }
     child.stdout.on('data', collect('stdout'))
     child.stderr.on('data', collect('stderr'))
     child.on('error', (error) => {
-      appendLog(side, 'error', `启动失败：${error.message}`, 'setup')
+      appendLog(side, 'error', `启动失败：${error.message}`, source)
       finish(-1)
     })
     child.on('close', (code) => finish(code ?? -1))
@@ -938,13 +1325,416 @@ function runProcess(side, command, args, env, timeoutMs = 180_000) {
   })
 }
 
-/** 跑 dsh 子命令（Windows 经过 cmd.exe）。 */
-function runDsh(side, args, env, timeoutMs) {
-  if (process.platform === 'win32') {
-    const line = ['dsh', ...args].map(quoteCmd).join(' ')
-    return runProcess(side, process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', line], env, timeoutMs)
+/** Windows 上 npm/npx/pnpm/dsh 经过 cmd.exe；其余命令直接 spawn。 */
+function toolInvocation(command, args) {
+  if (process.platform === 'win32' && ['npm', 'npx', 'pnpm', 'dsh'].includes(command)) {
+    const line = [command, ...args].map(quoteCmd).join(' ')
+    return { command: process.env.ComSpec ?? 'cmd.exe', args: ['/d', '/s', '/c', line] }
   }
-  return runProcess(side, 'dsh', args, env, timeoutMs)
+  return { command, args }
+}
+
+/** 捕获命令输出；用于版本号、远端地址等不应刷满日志的短查询。 */
+function captureTool(command, args, options = {}) {
+  const launch = toolInvocation(command, args)
+  return capture(launch.command, launch.args, options.env ?? { ...process.env }, options.timeoutMs ?? 30_000, options.cwd ?? repoRoot)
+}
+
+/** 在指定 cwd 跑工具并把日志写到侧控制台。 */
+function runTool(side, command, args, options = {}) {
+  const launch = toolInvocation(command, args)
+  return runProcess(side, launch.command, launch.args, options.env ?? { ...process.env }, options.timeoutMs ?? 180_000, {
+    cwd: options.cwd ?? repoRoot,
+    source: options.source ?? 'setup',
+    onChild: options.onChild,
+  })
+}
+
+/** 跑 dsh 子命令；按当前侧选中的版本运行时，Windows 经过 cmd.exe。 */
+function runDsh(side, args, env, timeoutMs) {
+  const runtime = versionRuntimeForSide(side)
+  if (runtime.kind === 'global') {
+    if (process.platform === 'win32') {
+      const line = ['dsh', ...args].map(quoteCmd).join(' ')
+      return runProcess(side, process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', line], env, timeoutMs)
+    }
+    return runProcess(side, 'dsh', args, env, timeoutMs)
+  }
+  return runProcess(side, runtime.command, [...runtime.prefixArgs, ...args], env, timeoutMs, {
+    cwd: runtime.cwd,
+    source: 'setup',
+  })
+}
+
+/** 探测全局 dsh 的版本号；失败保持原值。 */
+async function refreshGlobalVersion() {
+  const result = await captureTool('dsh', ['--version'], { timeoutMs: 30_000 })
+  if (result.code !== 0) return globalVersion
+  const match = /(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/u.exec(`${result.stdout}\n${result.stderr}`)
+  if (match !== null) globalVersion = match[1]
+  return globalVersion
+}
+
+/**
+ * 打开本机系统原生目录选择器。
+ *
+ * 浏览器出于安全限制拿不到所选目录的绝对路径，所以这里由 dev console 服务端
+ * 打开同一台机器上的目录对话框，再把选中的路径返回给页面。
+ */
+async function pickNativeDirectory(initial) {
+  const initialPath = resolveVersionSettingPath(initial)
+  if (process.platform === 'win32') {
+    const script = [
+      'Add-Type -AssemblyName System.Windows.Forms',
+      '$d = New-Object System.Windows.Forms.FolderBrowserDialog',
+      '$d.Description = $env:DSH_PICK_TITLE',
+      '$d.ShowNewFolderButton = $true',
+      'if ($env:DSH_PICK_INITIAL -and (Test-Path -LiteralPath $env:DSH_PICK_INITIAL)) { $d.SelectedPath = $env:DSH_PICK_INITIAL }',
+      '$r = $d.ShowDialog()',
+      'if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.SelectedPath) }',
+    ].join('\n')
+    const env = { ...process.env, DSH_PICK_INITIAL: initialPath, DSH_PICK_TITLE: '选择 DSH 版本相关目录' }
+    let result = await capture('powershell.exe', ['-NoProfile', '-STA', '-Command', script], env, 300_000)
+    if (result.code !== 0) {
+      const fallback = await capture('pwsh', ['-NoProfile', '-STA', '-Command', script], env, 300_000)
+      if (fallback.code === 0) result = fallback
+      else return { ok: false, error: clean(fallback.stderr || result.stderr).trim() || '无法打开系统目录选择器，请手动填写路径' }
+    }
+    return { ok: true, path: clean(result.stdout).trim() || null }
+  }
+  if (process.platform === 'darwin') {
+    const result = await capture('osascript', ['-e', 'POSIX path of (choose folder with prompt "选择 DSH 版本相关目录")'], { ...process.env }, 300_000)
+    if (result.code === 0) return { ok: true, path: result.stdout.trim() || null }
+    if (/user cancel/iu.test(result.stderr)) return { ok: true, path: null }
+    return { ok: false, error: clean(result.stderr).trim() || '无法打开系统目录选择器，请手动填写路径' }
+  }
+  if (process.platform === 'linux') {
+    const args = ['--file-selection', '--directory', '--title=选择 DSH 版本相关目录']
+    if (initialPath !== '') args.push(`--filename=${initialPath.replace(/\/+$/u, '')}/`)
+    const result = await capture('zenity', args, { ...process.env }, 300_000)
+    if (result.code === 0) return { ok: true, path: result.stdout.trim() || null }
+    if (result.code === 1) return { ok: true, path: null }
+    return { ok: false, error: clean(result.stderr).trim() || '无法打开系统目录选择器，请手动填写路径' }
+  }
+  return { ok: false, error: '当前平台无法打开系统目录选择器，请手动填写路径' }
+}
+
+function versionLogSide() {
+  return sides.get('a') || [...sides.values()][0]
+}
+
+function validNpmVersion(value) {
+  return /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u.test(value)
+}
+
+function validSourceRef(value) {
+  return value.length > 0
+    && value.length <= 160
+    && !value.startsWith('-')
+    && !value.startsWith('/')
+    && !value.endsWith('/')
+    && !value.includes('..')
+    && /^[A-Za-z0-9._/-]+$/u.test(value)
+}
+
+function normalizeVersionRequest(source, value) {
+  const kind = typeof source === 'string' ? source.trim() : ''
+  const spec = typeof value === 'string' ? value.trim() : ''
+  if (kind === 'npm') {
+    if (!validNpmVersion(spec)) throw httpError(400, 'npm 版本号不合法，请填写完整 semver（例如 0.2.2-rc.1）')
+    return { kind, spec, key: `npm:${spec}`, label: `npm ${spec}` }
+  }
+  if (kind === 'source') {
+    if (!validSourceRef(spec)) throw httpError(400, '源码 ref 不合法：只支持 tag/branch 名称，不能包含空格、.. 或特殊字符')
+    return { kind, spec, key: `source:${spec}`, label: `源码 ${spec}` }
+  }
+  throw httpError(400, '未知的版本来源')
+}
+
+function isHttpOrGitUrl(value) {
+  return /^(?:[a-z][a-z0-9+.-]*:\/\/|git@|file:)/iu.test(value)
+}
+
+function normalizeGitSource(value) {
+  const text = typeof value === 'string' ? value.trim() : ''
+  if (text === '') return ''
+  return isHttpOrGitUrl(text) ? text : resolve(repoRoot, text)
+}
+
+/** 读取本地已克隆仓库的 origin；没有或读取失败时返回空串。 */
+async function gitOriginOf(path) {
+  const result = await captureTool('git', ['-C', path, 'remote', 'get-url', 'origin'], { timeoutMs: 30_000 })
+  return result.code === 0 ? result.stdout.trim() : ''
+}
+
+function readVersionField(dir, file) {
+  const pkg = readJson(join(dir, ...file))
+  return typeof pkg?.version === 'string' ? pkg.version : null
+}
+
+async function installSourceVersion(job, dir) {
+  const side = versionLogSide()
+  const run = (command, args, options = {}) => {
+    if (job.cancelled === true) return Promise.resolve(-1)
+    return runTool(side, command, args, {
+      ...options,
+      onChild: (child) => { job.child = child },
+    })
+  }
+  const source = normalizeGitSource(versionSettings.sourceRepo)
+  if (source === '') throw new Error('请先配置源码仓库地址或本地 Git 仓库路径')
+  const sourceIsUrl = isHttpOrGitUrl(source)
+  if (!sourceIsUrl && !existsSync(source)) throw new Error(`源码仓库路径不存在：${source}`)
+  mkdirSync(dir, { recursive: true })
+
+  let code = await run('git', ['init'], { cwd: dir, timeoutMs: 60_000, source: 'versions' })
+  if (code !== 0) throw new Error(`git init 失败（exit ${code}）`)
+
+  job.phase = '获取 ' + job.spec
+  code = await run('git', ['fetch', '--depth', '1', source, job.spec], {
+    cwd: dir, timeoutMs: 600_000, source: 'versions',
+  })
+  let usedFallback = null
+  if (code !== 0) {
+    let fallback = normalizeGitSource(versionSettings.sourceFallbackRemote)
+    if (fallback === '' && !sourceIsUrl) {
+      const origin = await gitOriginOf(source)
+      if (origin !== '') fallback = isHttpOrGitUrl(origin) ? origin : resolve(source, origin)
+    }
+    if (fallback !== '' && fallback !== source) {
+      appendLog(side, 'warn', `从 ${source} 获取 ${job.spec} 失败，回退远端：${fallback}`, 'versions')
+      job.phase = '回退远端获取 ' + job.spec
+      code = await run('git', ['fetch', '--depth', '1', fallback, job.spec], {
+        cwd: dir, timeoutMs: 600_000, source: 'versions',
+      })
+      if (code === 0) usedFallback = fallback
+    }
+  }
+  if (code !== 0) {
+    throw new Error('git fetch 失败：ref 可能不在本地浅层 clone 中，且没有可用的远端回退')
+  }
+
+  job.phase = '检出 ' + job.spec
+  code = await run('git', ['checkout', '--detach', 'FETCH_HEAD'], { cwd: dir, timeoutMs: 120_000, source: 'versions' })
+  if (code !== 0) throw new Error(`git checkout 失败（exit ${code}）`)
+  const commitResult = await captureTool('git', ['rev-parse', 'HEAD'], { cwd: dir, timeoutMs: 30_000 })
+  const commit = commitResult.code === 0 ? commitResult.stdout.trim().split(/\s+/u)[0] || null : null
+
+  const rootPkg = readJson(join(dir, 'package.json'))
+  const packageManager = typeof rootPkg?.packageManager === 'string' ? rootPkg.packageManager.trim() : ''
+  const pnpmMatch = /^pnpm@([0-9A-Za-z.+-]+)$/u.exec(packageManager)
+  const pnpmCommand = pnpmMatch === null
+    ? { command: 'pnpm', prefix: [] }
+    : { command: 'npx', prefix: ['--yes', `pnpm@${pnpmMatch[1]}`] }
+
+  job.phase = '安装源码依赖'
+  // 不让 npx 在 clone 目录里解析到本地 node_modules/.bin/pnpm（其 Windows shim 在嵌套路径下会失效）；
+  // 统一在仓库根目录启动 pnpm，再用 --dir 指向目标 checkout。
+  code = await run(pnpmCommand.command, [...pnpmCommand.prefix, '--dir', dir, 'install', '--frozen-lockfile'], {
+    cwd: repoRoot, timeoutMs: 1_800_000, source: 'versions',
+  })
+  if (code !== 0) throw new Error(`源码依赖安装失败（exit ${code}）`)
+  job.phase = '构建源码'
+  code = await run(pnpmCommand.command, [...pnpmCommand.prefix, '--dir', dir, 'run', 'build'], {
+    cwd: repoRoot, timeoutMs: 1_800_000, source: 'versions',
+  })
+  if (code !== 0) throw new Error(`源码构建失败（exit ${code}）`)
+  if (!existsSync(join(dir, 'apps', 'cli', 'src', 'bin.ts')) || !existsSync(join(dir, 'node_modules', 'tsx'))) {
+    throw new Error('源码构建结束但缺少 CLI 入口或 tsx 依赖')
+  }
+  const version = readVersionField(dir, ['apps', 'cli', 'package.json'])
+    || readVersionField(dir, ['package.json'])
+  return {
+    key: job.key,
+    kind: 'source',
+    spec: job.spec,
+    label: `源码 ${job.spec}`,
+    version,
+    repository: source,
+    commit,
+    fallbackRemoteUsed: usedFallback,
+    installedAt: Date.now(),
+  }
+}
+
+async function installNpmVersion(job, dir) {
+  const side = versionLogSide()
+  const run = (command, args, options = {}) => {
+    if (job.cancelled === true) return Promise.resolve(-1)
+    return runTool(side, command, args, {
+      ...options,
+      onChild: (child) => { job.child = child },
+    })
+  }
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'package.json'), `${JSON.stringify({ name: 'dsh-dev-console-runtime', private: true }, null, 2)}\n`)
+  job.phase = '安装 npm 包'
+  const code = await run('npm', [
+    'install', '--prefix', dir, '--no-save', '--no-audit', '--no-fund', `@deepseek-ai/dsh@${job.spec}`,
+  ], { cwd: repoRoot, timeoutMs: 1_200_000, source: 'versions' })
+  if (code !== 0) throw new Error(`npm install 失败（exit ${code}）`)
+  const version = readVersionField(dir, ['node_modules', '@deepseek-ai', 'dsh', 'package.json'])
+  return {
+    key: job.key,
+    kind: 'npm',
+    spec: job.spec,
+    label: `npm ${job.spec}`,
+    version,
+    installedAt: Date.now(),
+  }
+}
+
+async function installVersion(source, value) {
+  assertNoRunningInstances()
+  assertNoVersionInstall()
+  const request = normalizeVersionRequest(source, value)
+  const existing = versionRuntimes.get(request.key)
+  if (existing !== undefined && versionRuntimeAvailable(existing)) return existing
+  if (existing !== undefined) versionRuntimes.delete(request.key)
+  versionJobs.delete(request.key)
+
+  const job = {
+    key: request.key,
+    kind: request.kind,
+    spec: request.spec,
+    label: request.label,
+    status: 'installing',
+    phase: '准备目录',
+    error: null,
+    startedAt: Date.now(),
+    child: null,
+    cancelled: false,
+  }
+  versionJobs.set(request.key, job)
+  let dir = ''
+  try {
+    const root = versionRootFor(request.kind)
+    if (root === '') {
+      throw new Error('请先配置版本保存目录')
+    }
+    dir = request.kind === 'npm'
+      ? join(root, 'npm', versionDirPart(request.spec))
+      : join(root, 'source', versionDirPart(request.spec))
+    assertManagedVersionDir(request.kind, dir)
+    if (existsSync(dir)) rmSync(dir, { recursive: true, force: true })
+    const record = request.kind === 'npm'
+      ? await installNpmVersion(job, dir)
+      : await installSourceVersion(job, dir)
+    if (!versionRuntimeAvailable(record)) throw new Error('安装结束但版本入口不可用')
+    versionRuntimes.set(request.key, record)
+    versionJobs.delete(request.key)
+    saveVersionRuntimeState()
+    appendLog(versionLogSide(), 'info', `DSH 版本已安装：${record.label}${record.version ? ` (${record.version})` : ''}`, 'versions')
+    return record
+  } catch (error) {
+    job.status = 'error'
+    job.error = job.cancelled === true ? '安装已取消' : (error instanceof Error ? error.message : String(error))
+    if (dir !== '') {
+      try {
+        assertManagedVersionDir(request.kind, dir)
+        if (existsSync(dir)) rmSync(dir, { recursive: true, force: true })
+      } catch {
+        // 清理失败不影响安装错误上报。
+      }
+    }
+    appendLog(versionLogSide(), 'error', `DSH 版本安装失败：${request.label}：${job.error}`, 'versions')
+    throw job.cancelled === true ? httpError(409, '安装已取消') : error
+  }
+}
+
+function terminateChildProcess(child) {
+  if (child === null || child === undefined || child.exitCode !== null) return
+  try {
+    if (process.platform === 'win32') {
+      spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
+    } else {
+      try {
+        process.kill(-child.pid, 'SIGTERM')
+      } catch {
+        child.kill('SIGTERM')
+      }
+    }
+  } catch {
+    // 子进程已经退出。
+  }
+}
+
+function cancelVersion(key) {
+  const job = versionJobs.get(key)
+  if (job === undefined || job.status !== 'installing') throw httpError(404, `没有正在安装的版本：${key}`)
+  job.cancelled = true
+  job.phase = '正在取消…'
+  terminateChildProcess(job.child)
+  appendLog(versionLogSide(), 'warn', `已请求取消 DSH 版本安装：${job.label}`, 'versions')
+  return { key }
+}
+
+async function removeVersion(key) {
+  assertNoRunningInstances()
+  assertNoVersionInstall()
+  if (key === 'global') throw httpError(400, '全局包版本不能删除')
+  const record = versionRuntimes.get(key)
+  if (record === undefined && !versionJobs.has(key)) throw httpError(404, `版本不存在：${key}`)
+  if (record !== undefined) {
+    const dir = versionRuntimeDir(record)
+    if (dir !== '') {
+      assertManagedVersionDir(record.kind, dir)
+      if (existsSync(dir)) rmSync(dir, { recursive: true, force: true })
+    }
+    versionRuntimes.delete(key)
+    for (const side of sides.values()) {
+      if (side.runtimeKey !== key) continue
+      side.runtimeKey = 'global'
+      versionSelected[side.id] = 'global'
+      side.setup = 'unknown'
+      side.lastError = null
+    }
+  }
+  versionJobs.delete(key)
+  saveVersionRuntimeState()
+  return { removed: key }
+}
+
+function selectRuntime(sideId, key) {
+  assertNoRunningInstances()
+  assertNoVersionInstall()
+  const side = sides.get(sideId)
+  if (side === undefined) throw httpError(400, '未知的实例')
+  if (key !== 'global') {
+    const record = versionRuntimes.get(key)
+    if (record === undefined) throw httpError(404, `版本不存在：${key}`)
+    if (!versionRuntimeAvailable(record)) throw httpError(409, `版本不可用：${record.label || key}`)
+  }
+  if (side.runtimeKey === key) return sideVersionState(side)
+  side.runtimeKey = key
+  versionSelected[sideId] = key
+  side.setup = 'unknown'
+  side.lastError = null
+  saveVersionRuntimeState()
+  return sideVersionState(side)
+}
+
+function updateVersionSettings(body) {
+  assertNoRunningInstances()
+  assertNoVersionInstall()
+  const next = { ...versionSettings }
+  for (const key of ['versionsDir', 'sourceRepo', 'sourceFallbackRemote']) {
+    if (typeof body?.[key] === 'string') next[key] = body[key].trim()
+  }
+  if (next.versionsDir === '') next.versionsDir = defaultVersionDir
+  versionSettings = next
+  saveVersionSettings()
+  for (const side of sides.values()) {
+    if (side.runtimeKey === 'global') continue
+    const record = versionRuntimes.get(side.runtimeKey)
+    if (record !== undefined && versionRuntimeAvailable(record)) continue
+    side.runtimeKey = 'global'
+    versionSelected[side.id] = 'global'
+    side.setup = 'unknown'
+    side.lastError = null
+  }
+  saveVersionRuntimeState()
+  return { ...versionSettings }
 }
 
 /** 构建插件产物；多侧共享一次。默认每轮准备都重建，避免 dev 面板用到旧 lib。 */
@@ -971,14 +1761,18 @@ async function prepareSide(side, force = false) {
     side.setup = 'preparing'
     side.lastError = null
     appendLog(side, 'info', `准备实例 ${side.label}（${side.home}）`, 'setup')
+    assertNoVersionInstall()
+    const runtime = versionRuntimeForSide(side)
+    appendLog(side, 'info', `DSH 运行时：${runtime.label}${runtime.version ? ` ${runtime.version}` : ''}`, 'setup')
     mkdirSync(side.home, { recursive: true })
     mkdirSync(side.documents, { recursive: true })
     await ensureSync()
     await ensureBuilt(side)
-    if (force || !pluginInstalled(side)) {
+    if (force || !pluginInstalled(side) || side.installedRuntime !== runtime.key) {
       appendLog(side, 'info', '安装/更新 dsh-session-cloudsync 到该实例 profile…', 'setup')
       const code = await runDsh(side, ['plugin', '--profile', 'web', 'add', pluginDir], cleanDshEnv(side))
       if (code !== 0) throw new Error(`dsh plugin add 失败（exit ${code}）`)
+      side.installedRuntime = runtime.key
     }
     // 可选：额外装 registry bundle，用于测试跨设备插件版本差异。
     // 例：DEV_CONSOLE_EXTRA_A=dsh-plugin-release-probe@0.0.2
@@ -1007,10 +1801,20 @@ async function prepareSide(side, force = false) {
 }
 
 /** 启动一侧。 */
-async function startSide(side) {
+async function startSide(side, options = {}) {
   if (side.child !== null && side.child.exitCode === null) return { started: false, reason: '已在运行' }
+  if (side.runtimeKey === 'global') await refreshGlobalVersion()
+  const downgrade = downgradeInfoForSide(side)
+  if (downgrade !== null && options.confirmDowngrade !== downgrade.token) {
+    throw httpError(409, `实例 ${side.label} 的版本降级需要确认`, {
+      code: 'downgrade-required',
+      downgrades: [downgrade],
+    })
+  }
+  assertNoVersionInstall()
   await prepareSide(side)
   if (side.child !== null && side.child.exitCode === null) return { started: false, reason: '已在运行' }
+  const runtime = versionRuntimeForSide(side)
 
   side.status = 'starting'
   side.lastError = null
@@ -1022,23 +1826,41 @@ async function startSide(side) {
     : `模型：本地假模型 ${fakeAi.url}（deepseek-official；账号路由已禁用）`, 'host')
   side.tokenSince = side.logs.length
 
-  const args = ['--port', String(side.port), '--home', side.home, '--documents', side.documents]
-  if (fakeAi !== undefined) args.push('--patch', fakeAiOverlay)
-  if (existsSync(side.scenarioPatch)) args.push('--patch', side.scenarioPatch)
-  if (credentials !== undefined) args.push('--credentials', credentials)
-  const child = spawn(process.execPath, [devDsh, ...args], {
-    cwd: repoRoot,
-    env: cleanDshEnv(side),
-    stdio: ['ignore', 'pipe', 'pipe'],
-    detached: process.platform !== 'win32',
-  })
+  const overlay = ensureWorkspaceOverlay(side)
+  let child
+  if (runtime.kind === 'global') {
+    const args = ['--port', String(side.port), '--home', side.home, '--documents', side.documents]
+    if (fakeAi !== undefined) args.push('--patch', fakeAiOverlay)
+    if (existsSync(side.scenarioPatch)) args.push('--patch', side.scenarioPatch)
+    if (credentials !== undefined) args.push('--credentials', credentials)
+    child = spawn(process.execPath, [devDsh, ...args], {
+      cwd: repoRoot,
+      env: cleanDshEnv(side),
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
+    })
+  } else {
+    if (credentials !== undefined) copyFileSync(credentials, join(side.home, '.credentials.yaml'))
+    const args = ['--profile', 'web', '--patch', overlay]
+    if (fakeAi !== undefined) args.push('--patch', fakeAiOverlay)
+    if (existsSync(side.scenarioPatch)) args.push('--patch', side.scenarioPatch)
+    args.push('--no-open', '--port', String(side.port))
+    child = spawn(runtime.command, [...runtime.prefixArgs, ...args], {
+      cwd: runtime.cwd,
+      env: cleanDshEnv(side),
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
+    })
+  }
   side.child = child
+  side.runtimeAtLaunch = runtime
   side.status = 'starting'
   child.stdout.on('data', (chunk) => appendHostChunk(side, 'stdout', chunk))
   child.stderr.on('data', (chunk) => appendHostChunk(side, 'stderr', chunk))
   child.on('error', (error) => {
     side.lastError = error.message
     side.status = 'error'
+    side.runtimeAtLaunch = null
     appendLog(side, 'error', `DSH 启动失败：${error.message}`, 'host')
   })
   child.on('close', (code) => {
@@ -1052,6 +1874,7 @@ async function startSide(side) {
     const wasStopping = side.stopping
     appendLog(side, code === 0 || wasStopping ? 'info' : 'error', `DSH ${side.label} 退出（code ${String(code)}）`, 'host')
     side.child = null
+    side.runtimeAtLaunch = null
     side.url = null
     side.status = code === 0 || wasStopping ? 'idle' : 'error'
     side.stopping = false
@@ -1066,6 +1889,15 @@ async function startSide(side) {
     if (match !== undefined && match[1] !== undefined) {
       side.url = `http://${bindHost}:${side.port}/?token=${match[1]}`
       side.status = 'running'
+      const launched = side.runtimeAtLaunch
+      if (launched !== null) {
+        versionLastRun[side.id] = {
+          runtimeKey: launched.key,
+          version: launched.version || null,
+          at: Date.now(),
+        }
+        saveVersionRuntimeState()
+      }
       appendLog(side, 'info', `页面就绪：${side.url}`, 'host')
       if (side.tokenTimer !== null) {
         clearInterval(side.tokenTimer)
@@ -1136,6 +1968,7 @@ function sideState(side) {
       && existsSync(side.home),
     logCount: side.logs.length,
     ingestUrl: `http://${bindHost}:${consolePort}/api/log/${side.id}`,
+    ...sideVersionState(side),
   }
 }
 
@@ -1162,6 +1995,7 @@ function state() {
     fakeAi: fakeAi === undefined
       ? { enabled: false }
       : { enabled: true, url: fakeAi.url },
+    versions: versionSnapshot(),
     sides: [...sides.values()].map(sideState),
   }
 }
@@ -1250,6 +2084,7 @@ function shutdown() {
       }
     }
   }
+  for (const job of versionJobs.values()) terminateChildProcess(job.child)
   void fakeAi?.close()
 }
 
@@ -1265,6 +2100,47 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === 'GET' && pathname === '/api/state') {
       json(res, 200, state())
+      return
+    }
+    if (req.method === 'GET' && pathname === '/api/versions') {
+      json(res, 200, { ok: true, versions: versionSnapshot() })
+      return
+    }
+    if (req.method === 'POST' && pathname === '/api/versions/settings') {
+      const body = await readBody(req)
+      const settings = updateVersionSettings(body)
+      json(res, 200, { ok: true, settings, versions: versionSnapshot() })
+      return
+    }
+    if (req.method === 'POST' && pathname === '/api/versions/install') {
+      const body = await readBody(req)
+      const record = await installVersion(body?.source, body?.value)
+      json(res, 200, { ok: true, record, versions: versionSnapshot() })
+      return
+    }
+    if (req.method === 'POST' && pathname === '/api/versions/remove') {
+      const body = await readBody(req)
+      const result = await removeVersion(body?.key)
+      json(res, 200, { ok: true, ...result, versions: versionSnapshot() })
+      return
+    }
+    if (req.method === 'POST' && pathname === '/api/versions/cancel') {
+      const body = await readBody(req)
+      const result = cancelVersion(body?.key)
+      json(res, 200, { ok: true, ...result, versions: versionSnapshot() })
+      return
+    }
+    if (req.method === 'POST' && pathname === '/api/versions/select') {
+      const body = await readBody(req)
+      const side = selectRuntime(body?.side, body?.key)
+      json(res, 200, { ok: true, side, versions: versionSnapshot() })
+      return
+    }
+    if (req.method === 'POST' && pathname === '/api/pick-directory') {
+      const body = await readBody(req)
+      const picked = await pickNativeDirectory(body?.initial)
+      if (!picked.ok) return json(res, 500, { ok: false, error: picked.error })
+      json(res, 200, { ok: true, path: picked.path })
       return
     }
     if (pathname === '/api/fake-ai' || pathname.startsWith('/api/fake-ai/')) {
@@ -1345,13 +2221,17 @@ const server = createServer(async (req, res) => {
     if (req.method === 'POST' && match !== null) {
       const side = sides.get(match[2])
       if (side === undefined) return json(res, 404, { ok: false, error: 'unknown side' })
+      const body = match[1] === 'start' || match[1] === 'restart' ? await readBody(req) : {}
+      const confirmed = body?.confirmDowngrade !== null && typeof body?.confirmDowngrade === 'object'
+        ? body.confirmDowngrade
+        : {}
       if (match[1] === 'prepare') {
         await prepareSide(side, url.searchParams.get('force') === '1')
         json(res, 200, { ok: true, side: sideState(side) })
         return
       }
       if (match[1] === 'start') {
-        const result = await startSide(side)
+        const result = await startSide(side, { confirmDowngrade: confirmed[side.id] })
         json(res, 200, { ok: true, ...result, side: sideState(side) })
         return
       }
@@ -1360,14 +2240,37 @@ const server = createServer(async (req, res) => {
         json(res, 200, { ok: true, ...result, side: sideState(side) })
         return
       }
+      if (side.runtimeKey === 'global') await refreshGlobalVersion()
+      const downgrade = downgradeInfoForSide(side)
+      if (downgrade !== null && confirmed[side.id] !== downgrade.token) {
+        throw httpError(409, `实例 ${side.label} 的版本降级需要确认`, {
+          code: 'downgrade-required',
+          downgrades: [downgrade],
+        })
+      }
       await stopSide(side)
-      const result = await startSide(side)
+      const result = await startSide(side, { confirmDowngrade: confirmed[side.id] })
       json(res, 200, { ok: true, ...result, side: sideState(side) })
       return
     }
 
     if (req.method === 'POST' && (pathname === '/api/start' || pathname === '/api/stop' || pathname === '/api/prepare')) {
       const action = pathname.slice('/api/'.length)
+      const body = action === 'start' ? await readBody(req) : {}
+      const confirmed = body?.confirmDowngrade !== null && typeof body?.confirmDowngrade === 'object'
+        ? body.confirmDowngrade
+        : {}
+      if (action === 'start') {
+        await refreshGlobalVersion()
+        const needed = []
+        for (const side of sides.values()) {
+          const downgrade = downgradeInfoForSide(side)
+          if (downgrade !== null && confirmed[side.id] !== downgrade.token) needed.push(downgrade)
+        }
+        if (needed.length > 0) {
+          throw httpError(409, '存在降级启动，需要确认', { code: 'downgrade-required', downgrades: needed })
+        }
+      }
       for (const side of sides.values()) {
         if (action === 'stop') {
           await stopSide(side)
@@ -1377,7 +2280,7 @@ const server = createServer(async (req, res) => {
           await prepareSide(side, url.searchParams.get('force') === '1')
           continue
         }
-        await startSide(side)
+        await startSide(side, { confirmDowngrade: confirmed[side.id] })
       }
       json(res, 200, { ok: true, sides: [...sides.values()].map(sideState) })
       return
@@ -1385,13 +2288,21 @@ const server = createServer(async (req, res) => {
 
     json(res, 404, { ok: false, error: 'not found' })
   } catch (error) {
-    const fallback = sides.get('a')
-    if (fallback !== undefined) {
-      appendLog(fallback, 'error', error instanceof Error ? error.message : String(error), 'console')
+    const statusCode = Number.isInteger(error?.statusCode) ? error.statusCode : 500
+    if (statusCode >= 500) {
+      const fallback = sides.get('a')
+      if (fallback !== undefined) {
+        appendLog(fallback, 'error', error instanceof Error ? error.message : String(error), 'console')
+      }
     }
-    json(res, 500, { ok: false, error: error instanceof Error ? error.message : String(error) })
+    const body = { ok: false, error: error instanceof Error ? error.message : String(error) }
+    if (typeof error?.code === 'string') body.code = error.code
+    if (Array.isArray(error?.downgrades)) body.downgrades = error.downgrades
+    json(res, statusCode, body)
   }
 })
+
+void refreshGlobalVersion()
 
 server.listen(consolePort, bindHost, () => {
   console.log(`DSH 双实例控制台：http://${bindHost}:${consolePort}/`)

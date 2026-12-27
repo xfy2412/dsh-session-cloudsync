@@ -200,6 +200,30 @@
   .log-line[data-level="error"] .log-source { color: #d8847f; }
   .log-empty { color: var(--faint); padding: 8px 2px; }
   .hint { color: var(--faint); font-size: 10.5px; }
+  dialog#versions-dialog { width: min(780px, calc(100vw - 32px)); }
+  .version-settings { display: grid; gap: 7px; margin: 10px 0; }
+  .version-settings label, .version-install label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 11px; }
+  .version-path-row { display: flex; gap: 6px; align-items: stretch; }
+  .version-path-row input { flex: 1 1 auto; min-width: 0; }
+  .version-path-row button { flex: 0 0 auto; }
+  .version-settings input, .version-install input, .version-install select, .version-select {
+    width: 100%; box-sizing: border-box; padding: 6px 8px;
+    border: 1px solid var(--line); border-radius: 6px;
+    background: #12171d; color: var(--text); font: inherit; font-size: 11px;
+  }
+  .card-actions .side-version-select { width: auto; max-width: 160px; padding: 3px 5px; font-size: 10.5px; }
+  .version-last { flex: 1 1 auto; min-width: 0; color: var(--faint); font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .version-install { display: grid; grid-template-columns: 120px minmax(0, 1fr) auto; gap: 8px; align-items: end; margin: 8px 0; }
+  .version-side-row { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 8px; align-items: center; margin: 6px 0; }
+  .version-side-row small { grid-column: 1 / -1; color: var(--faint); font-size: 10.5px; }
+  .version-entry { display: flex; align-items: center; gap: 10px; padding: 7px 9px; margin: 6px 0; border: 1px solid var(--line-soft); border-radius: 7px; background: #12171d; }
+  .version-entry-main { min-width: 0; flex: 1 1 auto; }
+  .version-entry-main b { display: block; font-size: 11.5px; }
+  .version-entry-main small { display: block; margin-top: 2px; color: var(--faint); font-size: 10px; overflow-wrap: anywhere; }
+  .version-entry button { flex: 0 0 auto; }
+  .version-feedback { min-height: 16px; margin: 4px 0; font-size: 11px; color: var(--muted); }
+  .version-feedback[data-tone="ok"] { color: var(--green); }
+  .version-feedback[data-tone="bad"] { color: #ff9a93; }
   dialog.clean-dialog {
     width: min(440px, calc(100vw - 32px));
     border: 1px solid var(--line);
@@ -285,6 +309,7 @@
     <button id="restore">恢复预配置</button>
     <button id="import-open">导入会话</button>
     <button id="fake-ai-open" type="button" title="查看本地假模型请求与规则">假模型</button>
+    <button id="versions-open" type="button" title="管理 A/B 使用的 DSH 版本">DSH 版本</button>
     <button id="prepare-all" class="primary">准备两套</button>
     <button id="start-all">启动两套</button>
     <button id="stop-all" class="danger">停止两套</button>
@@ -302,6 +327,7 @@
           <span class="status" id="status-a" data-tone="">未启动</span>
         </div>
         <div class="card-actions">
+          <select class="version-select side-version-select" id="version-select-a" aria-label="实例 A 的 DSH 版本"></select>
           <button data-action="start" data-side="a">启动</button>
           <button data-action="stop" data-side="a">停止</button>
           <button data-action="reload" data-side="a">刷新页面</button>
@@ -310,6 +336,7 @@
       </div>
       <div class="url-row">
         <code id="url-a">等待启动</code>
+        <span class="version-last" id="version-last-a"></span>
         <button data-action="copy-url" data-side="a">复制 URL</button>
       </div>
       <div class="frame-body">
@@ -326,6 +353,7 @@
           <span class="status" id="status-b" data-tone="">未启动</span>
         </div>
         <div class="card-actions">
+          <select class="version-select side-version-select" id="version-select-b" aria-label="实例 B 的 DSH 版本"></select>
           <button data-action="start" data-side="b">启动</button>
           <button data-action="stop" data-side="b">停止</button>
           <button data-action="reload" data-side="b">刷新页面</button>
@@ -334,6 +362,7 @@
       </div>
       <div class="url-row">
         <code id="url-b">等待启动</code>
+        <span class="version-last" id="version-last-b"></span>
         <button data-action="copy-url" data-side="b">复制 URL</button>
       </div>
       <div class="frame-body">
@@ -468,12 +497,73 @@
   </form>
 </dialog>
 
+<dialog class="clean-dialog" id="versions-dialog">
+  <form class="clean-body" method="dialog">
+    <h2>DSH 版本</h2>
+    <p id="versions-summary">正在读取版本状态…</p>
+    <p class="hint" id="versions-guard"></p>
+    <div class="version-settings">
+      <label for="version-versions-dir">版本保存目录（npm 包与源码版本）
+        <div class="version-path-row">
+          <input id="version-versions-dir" type="text" spellcheck="false" placeholder=".tmp/dev-console/versions">
+          <button type="button" data-version-pick="version-versions-dir">选择目录</button>
+        </div>
+      </label>
+      <label for="version-source-repo">源码仓库地址或本地已克隆路径
+        <div class="version-path-row">
+          <input id="version-source-repo" type="text" spellcheck="false" placeholder="Git URL 或本地 Git 仓库路径">
+          <button type="button" data-version-pick="version-source-repo">选择目录</button>
+        </div>
+      </label>
+      <label for="version-source-fallback">远端回退地址（可选；留空时本地仓库使用 origin）
+        <div class="version-path-row">
+          <input id="version-source-fallback" type="text" spellcheck="false" placeholder="可选：远端 URL 或本地路径">
+          <button type="button" data-version-pick="version-source-fallback">选择目录</button>
+        </div>
+      </label>
+      <div><button type="button" id="version-save-settings">保存路径配置</button></div>
+      <p class="version-feedback" id="version-save-message" data-tone=""></p>
+    </div>
+    <p class="fake-ai-rules-label">已安装版本</p>
+    <div id="versions-list"></div>
+    <p class="fake-ai-rules-label">安装版本</p>
+    <div class="version-install">
+      <label for="version-install-kind">来源
+        <select id="version-install-kind">
+          <option value="npm">隔离 npm 包</option>
+          <option value="source">源码 tag / branch</option>
+        </select>
+      </label>
+      <label for="version-install-spec">版本号或 ref
+        <input id="version-install-spec" type="text" spellcheck="false" placeholder="例如 0.2.2-rc.1 / dsh-v0.2.2-rc.1">
+      </label>
+      <button type="button" id="version-install" class="primary">安装</button>
+    </div>
+    <p class="version-feedback" id="version-message" data-tone=""></p>
+    <div class="clean-actions">
+      <button value="cancel">关闭</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog class="clean-dialog" id="downgrade-dialog">
+  <form class="clean-body" method="dialog">
+    <h2>确认降级启动</h2>
+    <p>即将用比该侧上次运行更低的 DSH 版本启动。降级可能影响该侧 DSH_HOME 下的 profile 和会话数据；建议确认风险，或先清理该侧数据。</p>
+    <div class="clean-list" id="downgrade-list"></div>
+    <div class="clean-actions">
+      <button type="button" id="downgrade-cancel" autofocus>取消</button>
+      <button type="button" id="downgrade-confirm" class="danger">确认降级启动</button>
+    </div>
+  </form>
+</dialog>
+
 <script>
 const sideIds = ['a', 'b']
 const logs = { a: [], b: [] }
 const filter = { a: '', b: '' }
 const paused = { a: false, b: false }
-const state = { sides: new Map(), consolePort: 3092, sync: undefined, importTrace: undefined, sessionScenarios: [], lastImportNotice: '', importBusy: false }
+const state = { sides: new Map(), consolePort: 3092, sync: undefined, importTrace: undefined, sessionScenarios: [], lastImportNotice: '', importBusy: false, versions: undefined, versionUiSignature: '', versionSelectorsSignature: '' }
 const renderQueued = { a: false, b: false }
 const $ = (id) => document.getElementById(id)
 
@@ -485,7 +575,10 @@ async function api(path, options) {
   })
   const body = await response.json().catch(() => ({}))
   if (!response.ok || body.ok === false) {
-    throw new Error(body.error || `HTTP ${response.status}`)
+    const error = new Error(body.error || `HTTP ${response.status}`)
+    error.status = response.status
+    error.body = body
+    throw error
   }
   return body
 }
@@ -516,6 +609,9 @@ function renderState(data) {
   state.importTrace = data.importTrace
   state.sessionScenarios = Array.isArray(data.sessionScenarios) ? data.sessionScenarios : []
   state.sides = new Map(data.sides.map((side) => [side.id, side]))
+  const hadVersions = state.versions !== undefined
+  state.versions = data.versions
+  if (!hadVersions && $('versions-dialog').open) fillVersionSettingsInputs()
   renderImportScenarios()
   const importButton = $('import-open')
   importButton.disabled = data.importTrace?.available !== true
@@ -574,6 +670,8 @@ function renderState(data) {
     updateLogCount(side.id)
     syncIframe(side)
   }
+  renderSideVersionSelectors()
+  renderVersionsDialog()
 }
 
 function renderImportScenarios() {
@@ -601,6 +699,247 @@ function updateImportScenarioHint() {
     ? ''
     : scenario.description + (scenario.available ? '' : `（${scenario.reason || '尚未实现'}）`)
   $('import-confirm').disabled = state.importBusy || scenario === undefined || scenario.available !== true
+}
+
+/** 把本地版本配置填入输入框；只在打开对话框或保存后调用。 */
+function fillVersionSettingsInputs() {
+  const settings = state.versions?.settings || {}
+  $('version-versions-dir').value = settings.versionsDir || ''
+  $('version-source-repo').value = settings.sourceRepo || ''
+  $('version-source-fallback').value = settings.sourceFallbackRemote || ''
+}
+
+function openVersionsDialog() {
+  const dialog = $('versions-dialog')
+  if (!dialog.open) dialog.showModal()
+  fillVersionSettingsInputs()
+  renderVersionsDialog(true)
+}
+
+function renderSideVersionSelectors() {
+  const versions = state.versions
+  if (versions === undefined) return
+  const sides = ['a', 'b'].map((id) => state.sides.get(id))
+  const signature = JSON.stringify({
+    entries: versions.entries.map((entry) => [entry.key, entry.label, entry.version, entry.available, entry.status]),
+    sides: sides.map((side) => [side?.id, side?.runtimeKey, side?.lastRun?.version, side?.lastRun?.at, side?.lastRun?.runtimeKey]),
+    installing: versions.installing,
+  })
+  if (signature === state.versionSelectorsSignature) return
+  state.versionSelectorsSignature = signature
+  for (const sideId of ['a', 'b']) {
+    const select = $(`version-select-${sideId}`)
+    const side = state.sides.get(sideId)
+    select.textContent = ''
+    const seen = new Set()
+    for (const entry of versions.entries) {
+      if (!entry.available && entry.key !== side?.runtimeKey) continue
+      const option = document.createElement('option')
+      option.value = entry.key
+      option.textContent = `${entry.label}${entry.version && !entry.label.includes(entry.version) ? ` · ${entry.version}` : ''}${entry.available ? '' : '（不可用）'}`
+      select.append(option)
+      seen.add(entry.key)
+    }
+    if (side !== undefined && !seen.has(side.runtimeKey)) {
+      const option = document.createElement('option')
+      option.value = side.runtimeKey
+      option.textContent = `${side.runtimeKey}（不可用）`
+      select.append(option)
+    }
+    select.value = side?.runtimeKey || 'global'
+    select.disabled = versions.installing === true
+    const last = side?.lastRun
+    const lastEl = $(`version-last-${sideId}`)
+    lastEl.textContent = last === null || last === undefined
+      ? '上次运行：无'
+      : `上次运行 ${last.version || '版本未知'}`
+    lastEl.title = last === null || last === undefined
+      ? '该实例尚未成功运行'
+      : `上次成功运行：${last.version || '版本未知'}${last.runtimeKey ? ` · ${last.runtimeKey}` : ''}${last.at ? ` · ${new Date(last.at).toLocaleString()}` : ''}`
+    select.title = lastEl.title
+  }
+}
+
+function versionEntryText(entry) {
+  const parts = [entry.kind || 'runtime']
+  if (entry.spec && entry.kind !== 'global') parts.push(entry.spec)
+  if (entry.status === 'installing') {
+    const started = entry.startedAt ? ` · 开始于 ${new Date(entry.startedAt).toLocaleTimeString()}` : ''
+    parts.push(`安装中${entry.phase ? `（${entry.phase}）` : ''}${started}`)
+  }
+  else if (entry.status === 'error') parts.push(`错误：${entry.error || '未知错误'}`)
+  else if (entry.status === 'missing') parts.push('目录缺失或不可用')
+  if (entry.repository) parts.push(`仓库：${entry.repository}`)
+  if (entry.fallbackRemoteUsed) parts.push(`回退远端：${entry.fallbackRemoteUsed}`)
+  if (entry.commit) parts.push(`commit：${entry.commit}`)
+  if (entry.dir) parts.push(`目录：${entry.dir}`)
+  return parts.join(' · ')
+}
+
+function renderVersionsDialog(force = false) {
+  const dialog = $('versions-dialog')
+  if (!dialog || !dialog.open || state.versions === undefined) return
+  const versions = state.versions
+  const summary = $('versions-summary')
+  summary.textContent = versions.installing
+    ? '正在安装/构建 DSH 版本，请等待任务完成…'
+    : `全局包版本：${versions.globalVersion || '未探测到'} · 可管理版本：${versions.canManage ? '是' : '否'}`
+  const guard = $('versions-guard')
+  if (versions.canManage) {
+    guard.textContent = '版本管理操作前 A/B 必须已停止。降级启动会在启动时单独确认。'
+  } else if (versions.installing) {
+    guard.textContent = '版本安装/构建进行中；完成前不能准备或启动实例。'
+  } else {
+    guard.textContent = '请先停止 A/B 两套实例并等待其完全退出；然后才能安装、删除、切换版本或修改路径。'
+  }
+  const controls = [
+    $('version-versions-dir'), $('version-source-repo'), $('version-source-fallback'),
+    $('version-save-settings'), $('version-install'), ...document.querySelectorAll('[data-version-pick]'),
+    $('version-install-kind'), $('version-install-spec'), $('version-select-a'), $('version-select-b'),
+  ]
+  for (const control of controls) if (control) control.disabled = versions.installing === true
+
+  const signature = JSON.stringify({
+    entries: versions.entries.map((entry) => [
+      entry.key, entry.label, entry.version, entry.available, entry.status, entry.error,
+      entry.phase, entry.repository, entry.commit, entry.fallbackRemoteUsed, entry.dir,
+    ]),
+    canManage: versions.canManage,
+  })
+  if (!force && signature === state.versionUiSignature) return
+  state.versionUiSignature = signature
+
+  const list = $('versions-list')
+  list.textContent = ''
+  for (const entry of versions.entries) {
+    const row = document.createElement('div')
+    row.className = 'version-entry'
+    const main = document.createElement('div')
+    main.className = 'version-entry-main'
+    const title = document.createElement('b')
+    title.textContent = `${entry.label}${entry.version && !entry.label.includes(entry.version) ? ` · ${entry.version}` : ''}${entry.kind === 'global' ? '（PATH）' : ''}`
+    const detail = document.createElement('small')
+    detail.textContent = versionEntryText(entry)
+    main.append(title, detail)
+    row.append(main)
+    if (entry.status === 'installing') {
+      const cancel = document.createElement('button')
+      cancel.type = 'button'
+      cancel.textContent = '取消'
+      cancel.addEventListener('click', () => {
+        void requestVersionAction('/api/versions/cancel', { key: entry.key }, `已请求取消 ${entry.key}`)
+      })
+      row.append(cancel)
+    } else if (entry.key !== 'global') {
+      const remove = document.createElement('button')
+      remove.type = 'button'
+      remove.textContent = '删除'
+      remove.disabled = versions.installing === true
+      remove.addEventListener('click', () => {
+        if (!window.confirm(`删除 DSH 版本 ${entry.key}？只删除本地版本目录，不删除源码原仓库。`)) return
+        void requestVersionAction('/api/versions/remove', { key: entry.key }, `已删除 ${entry.key}`)
+      })
+      row.append(remove)
+    }
+    list.append(row)
+  }
+}
+
+async function requestVersionAction(path, payload, successText, message = $('version-message')) {
+  message.textContent = '处理中…'
+  message.dataset.tone = ''
+  try {
+    const result = await api(path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+    message.textContent = successText || '完成'
+    message.dataset.tone = 'ok'
+    state.versionUiSignature = ''
+    state.versionSelectorsSignature = ''
+    await refresh()
+    if (result?.versions !== undefined) state.versions = result.versions
+    renderVersionsDialog(true)
+    return true
+  } catch (error) {
+    message.textContent = `操作失败：${error.message}`
+    message.dataset.tone = 'bad'
+    state.versionSelectorsSignature = ''
+    await refresh()
+    return false
+  }
+}
+
+let downgradeResolve = null
+
+function finishDowngrade(value) {
+  const resolve = downgradeResolve
+  downgradeResolve = null
+  const dialog = $('downgrade-dialog')
+  if (dialog.open) dialog.close()
+  if (resolve !== null) resolve(value)
+}
+
+function confirmDowngrades(list) {
+  return new Promise((resolve) => {
+    downgradeResolve = resolve
+    const box = $('downgrade-list')
+    box.textContent = ''
+    for (const item of list) {
+      const row = document.createElement('div')
+      row.className = 'version-entry'
+      const main = document.createElement('div')
+      main.className = 'version-entry-main'
+      const title = document.createElement('b')
+      title.textContent = `实例 ${String(item.side).toUpperCase()}：${item.unresolved ? '版本无法确认，需要确认启动' : '存在版本降级'}`
+      const detail = document.createElement('small')
+      detail.textContent = `上次运行：${item.from?.version || '未知'}（${item.from?.runtimeKey || '未知来源'}） → 本次启动：${item.to?.version || '未知'}（${item.to?.label || item.to?.runtimeKey || '未知来源'}）`
+      main.append(title, detail)
+      row.append(main)
+      box.append(row)
+    }
+    const dialog = $('downgrade-dialog')
+    if (dialog.open) dialog.close()
+    dialog.showModal()
+    $('downgrade-cancel').focus()
+  })
+}
+
+async function actionWithDowngrade(button, path) {
+  const old = button.textContent
+  button.disabled = true
+  button.textContent = '处理中…'
+  try {
+    try {
+      await api(path, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({}),
+      })
+    } catch (error) {
+      if (error.status !== 409 || error.body?.code !== 'downgrade-required') throw error
+      const accepted = await confirmDowngrades(error.body.downgrades || [])
+      if (!accepted) {
+        await refresh()
+        $('global-state').textContent = '已取消降级启动'
+        return
+      }
+      const confirmDowngrade = {}
+      for (const item of error.body.downgrades || []) confirmDowngrade[item.side] = item.token
+      await api(path, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ confirmDowngrade }),
+      })
+    }
+    await refresh()
+  } catch (error) {
+    $('global-state').textContent = `操作失败：${error.message}`
+  } finally {
+    button.disabled = false
+    button.textContent = old
+  }
 }
 
 /** 更新日志条数，保留当前过滤条件。 */
@@ -853,6 +1192,76 @@ async function openFakeAiDialog() {
 function bindActions() {
   $('sync-state').addEventListener('click', () => void openServerDialog())
   $('fake-ai-open').addEventListener('click', () => void openFakeAiDialog())
+  $('versions-open').addEventListener('click', openVersionsDialog)
+  document.querySelectorAll('[data-version-pick]').forEach((button) => {
+    button.addEventListener('click', async () => {
+      const input = $(button.dataset.versionPick)
+      if (!input) return
+      const old = button.textContent
+      button.disabled = true
+      button.textContent = '选择中…'
+      try {
+        const result = await api('/api/pick-directory', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ initial: input.value }),
+        })
+        if (result.path) {
+          input.value = result.path
+          $('version-save-message').textContent = '已选择路径，保存配置后生效'
+          $('version-save-message').dataset.tone = 'ok'
+        }
+      } catch (error) {
+        $('version-save-message').textContent = `选择目录失败：${error.message}`
+        $('version-save-message').dataset.tone = 'bad'
+      } finally {
+        button.disabled = state.versions?.installing === true
+        button.textContent = old
+      }
+    })
+  })
+  $('version-save-settings').addEventListener('click', async (event) => {
+    const button = event.currentTarget
+    const old = button.textContent
+    button.disabled = true
+    button.textContent = '保存中…'
+    const ok = await requestVersionAction('/api/versions/settings', {
+      versionsDir: $('version-versions-dir').value,
+      sourceRepo: $('version-source-repo').value,
+      sourceFallbackRemote: $('version-source-fallback').value,
+    }, '路径配置已保存', $('version-save-message'))
+    button.textContent = ok ? '已保存' : old
+    button.disabled = state.versions?.installing === true
+    if (ok) setTimeout(() => { if (button.textContent === '已保存') button.textContent = old }, 1500)
+  })
+  $('version-install').addEventListener('click', () => {
+    const value = $('version-install-spec').value.trim()
+    if (value === '') {
+      $('version-message').textContent = '先填写版本号或源码 ref'
+      return
+    }
+    void requestVersionAction('/api/versions/install', {
+      source: $('version-install-kind').value,
+      value,
+    }, '安装完成').then((ok) => { if (ok) $('version-install-spec').value = '' })
+  })
+  for (const sideId of ['a', 'b']) {
+    $(`version-select-${sideId}`).addEventListener('change', (event) => {
+      $('version-message').textContent = '处理中…'
+      void requestVersionAction('/api/versions/select', {
+        side: sideId,
+        key: event.target.value,
+      }, `实例 ${sideId.toUpperCase()} 的版本已切换`)
+    })
+  }
+  $('downgrade-cancel').addEventListener('click', () => finishDowngrade(false))
+  $('downgrade-confirm').addEventListener('click', () => finishDowngrade(true))
+  $('downgrade-dialog').addEventListener('close', () => {
+    if (downgradeResolve === null) return
+    const resolve = downgradeResolve
+    downgradeResolve = null
+    resolve(false)
+  })
   $('fake-ai-refresh').addEventListener('click', () => void refreshFakeAi())
   $('fake-ai-apply').addEventListener('click', async (event) => {
     const button = event.currentTarget
@@ -907,7 +1316,7 @@ function bindActions() {
     button.addEventListener('click', () => {
       const side = button.dataset.side
       const act = button.dataset.action
-      if (act === 'start') void action(button, `/api/start/${side}`)
+      if (act === 'start') void actionWithDowngrade(button, `/api/start/${side}`)
       else if (act === 'stop') void action(button, `/api/stop/${side}`)
       else if (act === 'reload') {
         const frame = $(`iframe-${side}`)
@@ -935,7 +1344,7 @@ function bindActions() {
   })
 
   $('prepare-all').addEventListener('click', (event) => void action(event.currentTarget, '/api/prepare'))
-  $('start-all').addEventListener('click', (event) => void action(event.currentTarget, '/api/start'))
+  $('start-all').addEventListener('click', (event) => void actionWithDowngrade(event.currentTarget, '/api/start'))
   $('stop-all').addEventListener('click', (event) => void action(event.currentTarget, '/api/stop'))
   $('restore').addEventListener('click', (event) => void action(event.currentTarget, '/api/restore'))
   $('import-open').addEventListener('click', () => {

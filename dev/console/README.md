@@ -16,6 +16,18 @@
 - 插件在 `debug` / `devLogUrl`（或环境变量 `DSH_SESSION_CLOUDSYNC_DEV_LOG`）下
   把 `ctx.logger` 的结构化日志 POST 到对应面板。
 
+## DSH 版本管理
+
+dev:panel 顶部的“DSH 版本”对话框支持：
+
+- 当前 PATH 里的全局 `dsh`（默认）；
+- 安装到开发者本地指定目录的隔离 npm 包；
+- 从 Git URL 或本地已有 clone fetch 的源码版本（支持本地浅层 clone 回退到 `origin` 或显式远端）。
+
+版本保存目录默认是 `.tmp/dev-console/versions`（npm 包与源码版本统一存放在这里，已被 `.gitignore` 忽略），可以改成任意本地目录；源码仓库需自行填写。路径和源码仓库输入框旁有系统原生目录选择器，A/B 各自的版本下拉框在对应实例卡片头部的“启动”按钮旁。配置、已安装版本与 A/B 的最后运行记录都保存在本地 `.tmp/dev-console/` 下，不进入 Git。版本管理前必须先停止 A/B 两套实例。A/B 各自记录最后成功运行的版本，降级启动前会弹出确认。
+
+完整规则、路径与接口见 [VERSION-MANAGEMENT.md](VERSION-MANAGEMENT.md)。
+
 ## 预配置同步服务端
 
 默认由控制台一并启动一个**本地同步服务端**，A/B 启动时自动配置：
