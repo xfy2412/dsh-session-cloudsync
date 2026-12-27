@@ -1889,21 +1889,6 @@ export function apply(ctx: Context, config: Config): void {
   }
 
   /**
-   * 给补热会话生成拉取形状的任务：本地与远端已一致，`totalEvents` 为 0。
-   * @param entry - 规划条目。
-   * @param state - 初始任务状态。
-   * @param ordinal - 稳定顺序。
-   * @returns 任务视图。
-   */
-  const taskForEntry = (
-    entry: SyncPlanEntry,
-    state: SyncTaskView['state'],
-    ordinal: number,
-  ): SyncTaskView => warmBackfill.has(entry.sessionId) && entry.action === 'none'
-    ? taskOf({ ...entry, action: 'pull', reason: 'up-to-date' }, state, ordinal)
-    : taskOf(entry, state, ordinal)
-
-  /**
    * 只读规划：拉远端摘要、本地快照和 receipt，算出每个会话的方向与差值。
    * 不做传输、不写 receipt；`scan` 与单会话状态查询共用这一份规划。
    * @param mode - 手动/自动；只影响诊断日志的粒度。
@@ -2242,7 +2227,7 @@ export function apply(ctx: Context, config: Config): void {
         warmBackfill.add(entry.sessionId)
       }
       const autoEntries = entries.filter((entry) =>
-        entry.action !== 'none' || entry.reason === 'blocked' || warmBackfill.has(entry.sessionId))
+        entry.action !== 'none' || entry.reason === 'blocked')
       const total = mode === 'manual' ? entries.length : autoEntries.length
       const leaseHeld = deviceLease.snapshot().state === 'held'
       const withLease = (tasks: readonly SyncTaskView[]): SyncTaskView[] => tasks.map((task) =>
@@ -2251,7 +2236,7 @@ export function apply(ctx: Context, config: Config): void {
           : task)
       if (mode === 'auto') {
         const tasks = withLease(autoEntries.map((entry, index) =>
-          taskForEntry(entry, entry.reason === 'blocked' ? 'blocked' : 'queued', index)))
+          taskOf(entry, entry.reason === 'blocked' ? 'blocked' : 'queued', index)))
         hooks.setTasks(tasks)
         hooks.setScan(tasks.length, tasks.length)
         return { tasks }
@@ -2268,8 +2253,8 @@ export function apply(ctx: Context, config: Config): void {
         const entry = entries[index]!
         if (entry.reason === 'blocked') {
           remaining.push(taskOf(entry, 'blocked', index))
-        } else if (entry.action !== 'none' || warmBackfill.has(entry.sessionId)) {
-          remaining.push(taskForEntry(entry, 'queued', index))
+        } else if (entry.action !== 'none') {
+          remaining.push(taskOf(entry, 'queued', index))
         }
         hooks.setScan(index + 1, total, entry.sessionId)
         await new Promise<void>((resolve) => { setImmediate(resolve) })
@@ -2407,22 +2392,6 @@ export function apply(ctx: Context, config: Config): void {
           relation: 'plan.in-sync',
         }
       }
-      if (warmBackfill.has(entry.sessionId) && entry.action === 'none') {
-        // 补热只读本地日志：不回源、不写会话、不推进 receipt。
-        await withPullLock(() => warmSessionTask({
-          persistence: pullDeps.persistence,
-          logger,
-          onProgress: reportProgress,
-          ...pullDeps.warm === undefined ? {} : { warm: pullDeps.warm },
-        }, entry.sessionId))
-        const header = entry.local?.header
-        const lastSeq = entry.localLastSeq
-        if (header !== undefined && lastSeq !== undefined && projectionBehind(header, lastSeq)) {
-          warmStalled.add(entry.sessionId)
-          logger.warn(`dsh-session-cloudsync: 会话 ${entry.sessionId} 补热后缓存水位仍未追平，本进程内不再重试`)
-        }
-        return { state: 'done', totalEvents: 0, doneEvents: 0, outcome: 'exec.succeeded', relation: 'plan.in-sync' }
-      }
       const report = await withPullLock(() =>
         pullSessionTask({
           ...pullDeps,
@@ -2502,6 +2471,37 @@ export function apply(ctx: Context, config: Config): void {
     },
   }
 
+  /**
+   * 已追平但投影缓存落后的会话做一次性本地补热。
+   *
+   * 这不是网络同步，不能占一个 pull/push 任务位，否则会虚报下载数并让气泡
+   * 闪出“下载中”。补热只读本地日志、调用 warmSessionTask，不写进程/回执。
+   */
+  const runWarmBackfill = async (): Promise<void> => {
+    if (warmBackfill.size === 0) return
+    const targets = [...warmBackfill]
+    warmBackfill.clear()
+    for (const sessionId of targets) {
+      const entry = taskEntries.get(sessionId)
+      if (entry === undefined || entry.action !== 'none') continue
+      try {
+        await withPullLock(() => warmSessionTask({
+          persistence: pullDeps.persistence,
+          logger,
+          ...pullDeps.warm === undefined ? {} : { warm: pullDeps.warm },
+        }, sessionId))
+        const header = entry.local?.header
+        const lastSeq = entry.localLastSeq
+        if (header !== undefined && lastSeq !== undefined && projectionBehind(header, lastSeq)) {
+          warmStalled.add(sessionId)
+          logger.warn(`dsh-session-cloudsync: 会话 ${sessionId} 补热后缓存水位仍未追平，本进程内不再重试`)
+        }
+      } catch (error: unknown) {
+        logger.warn(`dsh-session-cloudsync: 会话 ${sessionId} 补热失败：${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+  }
+
   const setup = async (): Promise<SetupInfo> => {
     refreshConfig()
     await refreshSecrets()
@@ -2543,6 +2543,7 @@ export function apply(ctx: Context, config: Config): void {
         manual,
         ...trigger === undefined ? {} : { trigger },
       })
+      if (result.code === undefined) await runWarmBackfill()
       if (!activeRun) perf.finish(result.status)
       // 任务模式由下一轮摘要扫描负责映射后的补拉；不再走旧的 cursor 回填。
       await flushAutoUpload()
