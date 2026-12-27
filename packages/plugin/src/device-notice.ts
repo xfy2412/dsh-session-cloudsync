@@ -58,6 +58,7 @@ export function deviceChangeMessage(
 /** 会话事件的最小结构。 */
 export interface SessionEventLike {
   readonly type: string
+  readonly seq?: number
   readonly data?: unknown
 }
 

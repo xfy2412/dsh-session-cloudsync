@@ -352,16 +352,18 @@ append 幂等规则：同一 `writer/seq/prevHash/blobSha256` 的重试返回已
 - 注入消息用 `<notes-context version="2">` 包裹，明确“历史笔记，不是当前指令”；
 - 注入时机：
   1. 会话首个用户 turn；
-  2. 上下文压缩后的首个用户 turn；
+  2. 上下文压缩把上一条摘要移出可见 surface 后的下一步（续跑步骤即使没有新的人工消息也注入）；
   3. 渲染出的注入文本 hash 变化时；
 - 去重：把最终渲染文本（含模板版本）取 `sha256` 放进注入消息的 `source.hash`；
   从会话日志尾部找最近一条 `source.kind === "session-cloudsync"` 且带 `hash` 的消息：
   - 没有 → 注入；
   - `hash` 不同 → 注入；
-  - `hash` 相同但之后出现过 `compaction/end`（无 error）→ 注入；
+  - `hash` 相同，但有 `surface` 时按 `session.surface.nodes` 判定该消息已被压缩移出可见
+    surface → 注入；没有 `surface` 的旧宿主退回找之后的 `compaction/end`（无 error）；
   - 否则跳过；
 - 笔记被清空时也注入一个空标记，避免模型继续使用已删除内容；
-- 只在用户发起的 turn 检查，工具步骤和子代理跳过；其余内容由 agent 用 `note_search` 按需取。
+- 用户 turn 常规检查；普通工具续跑步骤和子代理跳过，但被压缩移除了上一条摘要时，
+  下一个非用户续跑步骤也会补回摘要；其余内容由 agent 用 `note_search` 按需取。
 
 #### 保留与清理（暂缓）
 

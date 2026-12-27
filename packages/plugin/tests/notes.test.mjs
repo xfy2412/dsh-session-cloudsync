@@ -7,7 +7,7 @@ import {
   sanitizeNoteRecord,
   visibleNoteThreads,
 } from '../src/notes.ts'
-import { hasCompactionAfter, lastNotesMarker, noteContextMessage, shouldInjectNotes } from '../src/note-notice.ts'
+import { hasCompactionAfter, lastNotesMarker, noteContextMessage, notesMarkerHidden, shouldCheckNotesNotice, shouldInjectNotes } from '../src/note-notice.ts'
 import { lastDeviceChangeDeviceId } from '../src/device-notice.ts'
 
 let sequence = 0
@@ -110,6 +110,30 @@ test('注入去重：同 hash 跳过，hash 变化/压缩后重注', () => {
   assert.equal(lastNotesMarker([userEvent, marker])?.index, 1)
   assert.equal(hasCompactionAfter([userEvent, marker, { type: 'compaction/end', data: {} }], 1), true)
   assert.equal(shouldInjectNotes([userEvent, marker, { type: 'compaction/end', data: {} }], 'a'.repeat(64), true), true)
+})
+
+test('注入刷新：按可见 surface 判断，marker 仍在 surface 时不因旧日志的 compaction 事件误重注', () => {
+  const userEvent = { type: 'user/message', seq: 0, data: { source: { kind: 'user' } } }
+  const marker = {
+    type: 'user/message',
+    seq: 2,
+    data: { source: { kind: 'session-cloudsync', hash: 'a'.repeat(64) } },
+  }
+  const events = [userEvent, marker, { type: 'compaction/end', seq: 3, data: {} }]
+  const sessionWith = (nodes) => ({
+    surface: { nodes },
+  })
+  assert.equal(notesMarkerHidden(sessionWith([0, 1, 2]), events, { index: 1 }), false)
+  assert.equal(shouldInjectNotes(events, 'a'.repeat(64), true, false), false, '可见且同 hash 不重注')
+  assert.equal(shouldInjectNotes(events, 'b'.repeat(64), true, false), true, '可见但 hash 变化要重注')
+
+  assert.equal(notesMarkerHidden(sessionWith([0, 3]), events, { index: 1 }), true)
+  assert.equal(shouldInjectNotes(events, 'a'.repeat(64), true, true), true, '被压缩移出 surface 后同 hash 也重注')
+  assert.equal(notesMarkerHidden(undefined, events, { index: 1 }), true, '旧宿主退回 compaction/end 判定')
+  assert.equal(notesMarkerHidden(sessionWith([0, 1, 2]), events, undefined), false)
+  assert.equal(shouldCheckNotesNotice(true, false), true, '用户 turn 常规检查')
+  assert.equal(shouldCheckNotesNotice(false, false), false, '普通工具步骤不拉笔记')
+  assert.equal(shouldCheckNotesNotice(false, true), true, '非用户续跑步骤在摘要被压缩移除后要检查')
 })
 
 test('笔记注入消息带 hash，不干扰设备切换提示', () => {

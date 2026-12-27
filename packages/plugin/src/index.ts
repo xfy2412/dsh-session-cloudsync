@@ -97,7 +97,7 @@ import {
   type NoteStorage,
 } from './notes.ts'
 import { NotesStore } from './notes-store.ts'
-import { noteContextMessage, prependNotes, shouldInjectNotes } from './note-notice.ts'
+import { lastNotesMarker, noteContextMessage, notesMarkerHidden, prependNotes, shouldCheckNotesNotice, shouldInjectNotes } from './note-notice.ts'
 import { registerNotesTools } from './notes-tool.ts'
 import type { NoteThreadView, NoteWriteInput, NotesSnapshot } from './host-api.ts'
 import type { SessionScopeResult, SetupInfo, SyncConfigSnapshot, SyncSessionCandidate, SyncTaskView, SyncWorkspaceCandidate, SyncWorkspaceList } from './status.ts'
@@ -1552,6 +1552,8 @@ export function apply(ctx: Context, config: Config): void {
         }
         /** 内存里的完整日志；打开会话时已经载入，反向扫不碰磁盘。 */
         snapshotEvents?: () => readonly SessionEventLike[]
+        /** 当前模型可见的 surface 节点；压缩会移除被折叠的旧节点。 */
+        readonly surface?: { readonly nodes?: readonly number[] }
       }
     }
   }
@@ -1623,10 +1625,11 @@ export function apply(ctx: Context, config: Config): void {
   }
 
   /**
-   * 把一个有界的笔记摘要插到用户 turn 前面。
+   * 把一个有界的笔记摘要插到用户 turn 或压缩后的续跑步骤前面。
    *
-   * 只在用户发起的 step 注入；`source.hash` 由渲染文本算出，日志里已有同 hash 且
-   * 之后没有 `compaction/end` 就跳过。没有笔记且从未注入过时不写空消息。
+   * 用户 turn 是常规检查点；若上一条摘要已因上下文压缩离开可见 surface，
+   * 即使没有新的人工消息也要在下一步补回。`source.hash` 由渲染文本算出，
+   * 日志里已有可见的同 hash 注入时跳过。没有笔记且从未注入过时不写空消息。
    */
   async function withNotesNotice(
     payload: PreStepPayloadLike,
@@ -1636,14 +1639,20 @@ export function apply(ctx: Context, config: Config): void {
     const session = payload.agent.session
     const sessionHeader = session.header
     if (sessionHeader.origin === 'subagent' || sessionHeader.parentSession !== undefined) return decision
-    const human = (decision.messages ?? []).some((message) => {
-      if (message === null || typeof message !== 'object') return false
-      const source = (message as { readonly source?: unknown }).source
-      return source !== null && typeof source === 'object'
-        && (source as { readonly kind?: unknown }).kind === 'user'
-    })
-    if (!human) return decision
     try {
+      const events = typeof session.snapshotEvents === 'function' ? session.snapshotEvents() : undefined
+      if (events === undefined) return decision
+      const marker = lastNotesMarker(events)
+      const markerHidden = notesMarkerHidden(session, events, marker)
+      const human = (decision.messages ?? []).some((message) => {
+        if (message === null || typeof message !== 'object') return false
+        const source = (message as { readonly source?: unknown }).source
+        return source !== null && typeof source === 'object'
+          && (source as { readonly kind?: unknown }).kind === 'user'
+      })
+      // 工具续跑步骤不重新拉笔记；只有压缩确实把上一条摘要移出可见 surface
+      // 才在下一步补回（与 DSH agent-instructions 的 surface 判定同理）。
+      if (!shouldCheckNotesNotice(human, markerHidden)) return decision
       // 用户 turn 前刷新一次远端笔记；最多等 1.2 秒，慢网时先用缓存，避免卡住 pre-step。
       await Promise.race([
         refreshWorkspaceLabels(true).catch(() => undefined),
@@ -1653,8 +1662,7 @@ export function apply(ctx: Context, config: Config): void {
       const entries = await allNoteEntries()
       const threads = visibleNoteThreads(entries, sessionHeader.id, context.workspaceKey)
       const rendered = renderNotesContext(threads)
-      const events = typeof session.snapshotEvents === 'function' ? session.snapshotEvents() : undefined
-      if (events === undefined || !shouldInjectNotes(events, rendered.hash, threads.length > 0)) return decision
+      if (!shouldInjectNotes(events, rendered.hash, threads.length > 0, markerHidden)) return decision
       return prependNotes(decision, noteContextMessage(rendered))
     } catch (error: unknown) {
       // 笔记注入永不影响会话继续。

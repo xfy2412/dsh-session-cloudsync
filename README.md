@@ -37,7 +37,7 @@
 dsh plugin --profile web add dsh-session-cloudsync
 ```
 
-要求 DSH `>=0.2.1-rc.1 <0.4.0-0`（`0.2.2-rc.1` 为测试基线，0.3.0 支持已加入）。
+ 要求 DSH `>=0.2.1-rc.1 <0.4.0-0`（`engines.dsh` 声明；`0.2.2-rc.1` 为测试基线，0.3.0 支持已加入）。
 
 ### 服务端（自部署）
 
@@ -160,7 +160,7 @@ pnpm dev:console          # 起 M0 控制台（127.0.0.1:3091，见 tests/m0/REA
 
 ## 支持版本
 
-DSH `>=0.2.1-rc.1 <0.4.0-0`（`0.2.2-rc.1` 为测试基线，0.3.0 支持见插件发布说明）。0.2.1 之前缺少本插件依赖的能力
+DSH `>=0.2.1-rc.1 <0.4.0-0`（package.json `engines.dsh` 声明；`0.2.2-rc.1` 为测试基线，0.3.0 支持见插件发布说明）。0.2.1 之前缺少本插件依赖的能力
 （如 `appendPluginRecord`），不做兼容。服务端与插件按各自版本独立发布，配套关系见
 [ROADMAP](docs/plans/ROADMAP.md)。
 

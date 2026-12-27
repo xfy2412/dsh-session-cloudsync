@@ -1,14 +1,20 @@
 /**
  * 注入笔记摘要的消息与去重。
  *
- * 用 `source.hash` 标记最近一次注入的渲染文本；首 turn、hash 变化、或之后发生
- * 上下文压缩时重新注入。消息走 `agent/pre-step`，只在用户 turn 落盘。
+ * 用 `source.hash` 标记最近一次注入的渲染文本；首 turn、hash 变化、或之前注入的
+ * 消息被压缩移出可见 surface 时重新注入。消息走 `agent/pre-step`，只在用户 turn
+ * 或压缩后的续跑步骤落盘。
  *
  * @module dsh-session-cloudsync/note-notice
  */
 import { randomUUID } from 'node:crypto'
 import type { NotesContext } from './notes.ts'
 import type { SessionEventLike } from './device-notice.ts'
+
+/** 判定注入是否仍可见所需的最小 session 形状。 */
+export interface NotesSurfaceSessionLike {
+  readonly surface?: { readonly nodes?: readonly number[] }
+}
 
 /** 本插件注入消息的 source.kind。 */
 export const NOTE_SOURCE_KIND = 'session-cloudsync'
@@ -95,15 +101,56 @@ export function hasCompactionAfter(events: readonly SessionEventLike[], markerIn
 }
 
 /**
+ * 最近一条笔记注入是否已被上下文压缩移出可见 surface。
+ *
+ * 有 DSH surface 时按当前活跃节点判断（与系统提示/agent-instructions 的
+ * 重注判定一致）；旧宿主没有 surface 时退回扫描原始日志里的 compaction/end。
+ * 只新增依赖稳定的 `surface.nodes`，不新增对已弃用 `eventAt()` 的调用。
+ * @param session - 当前会话（可选 surface）。
+ * @param events - 原始会话日志。
+ * @param marker - 最近一条笔记注入；没有注入时 undefined。
+ * @returns marker 不再可见（或旧路径确认压过）时为 true。
+ */
+export function notesMarkerHidden(
+  session: NotesSurfaceSessionLike | undefined,
+  events: readonly SessionEventLike[],
+  marker: { readonly index: number } | undefined,
+): boolean {
+  if (marker === undefined) return false
+  const nodes = session?.surface?.nodes
+  const seq = events[marker.index]?.seq
+  if (Array.isArray(nodes) && typeof seq === 'number') {
+    return !nodes.includes(seq)
+  }
+  return hasCompactionAfter(events, marker.index)
+}
+
+/**
+ * 这一步是否值得读取/渲染笔记。
+ * 用户 turn 常规检查；非用户续跑步骤只在压缩移除了上一条摘要时检查。
+ */
+export function shouldCheckNotesNotice(hasHumanMessage: boolean, markerHidden: boolean): boolean {
+  return hasHumanMessage || markerHidden
+}
+
+/**
  * 是否需要注入。
  * @param events - 会话事件。
  * @param hash - 当前渲染文本的 hash。
  * @param hasNotes - 当前是否有可用笔记（空摘要也允许在删除后注入一次空标记）。
+ * @param markerHidden - notesMarkerHidden 的结果；未传时保留仅按原始日志判定的旧语义。
  */
-export function shouldInjectNotes(events: readonly SessionEventLike[], hash: string, hasNotes: boolean): boolean {
+export function shouldInjectNotes(
+  events: readonly SessionEventLike[],
+  hash: string,
+  hasNotes: boolean,
+  markerHidden?: boolean,
+): boolean {
   const marker = lastNotesMarker(events)
   if (marker === undefined) return hasNotes
+  if (markerHidden === true) return true
   if (marker.hash !== hash) return true
+  if (markerHidden === false) return false
   return hasCompactionAfter(events, marker.index)
 }
 
