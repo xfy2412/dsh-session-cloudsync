@@ -16,6 +16,16 @@
 - 插件在 `debug` / `devLogUrl`（或环境变量 `DSH_SESSION_CLOUDSYNC_DEV_LOG`）下
   把 `ctx.logger` 的结构化日志 POST 到对应面板。
 
+## 客户端分块热重载
+
+DSH 的 client HMR 只 stat-poll 插件入口 `client/index.js` 的 mtime/ctime/size，并据此生成
+immutable 分块 URL 的 revision；它不会单独监听手写的 `client/client.*.js`。
+
+`dev:panel`（以及 `scripts/dev-dsh.mjs`）会监听 `packages/plugin/client/client.*.js`；分块
+变化后自动向后 stamp `client/index.js`，触发 DSH rebuilt 并换用新 revision 的分块 URL。
+只改 `client/` 分块时不需要重启 DSH；修改服务端 `src/` 仍需重启实例。
+watcher 是 `dev:panel` 进程内代码，首次更新到本功能后需重启一次 `dev:panel`。
+
 ## DSH 版本管理
 
 dev:panel 顶部的“DSH 版本”对话框支持：

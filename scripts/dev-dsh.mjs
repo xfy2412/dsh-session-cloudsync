@@ -22,6 +22,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createClientChunkWatcher } from './client-hmr.mjs'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const tmpRoot = join(repoRoot, '.tmp')
@@ -151,6 +152,11 @@ const installed = runDshSync(['plugin', '--profile', 'web', 'add', pluginSpec])
 if (installed.status !== 0) throw new Error('插件安装失败')
 console.log(`已安装本地插件：${pluginSpec}`)
 
+const clientChunkWatcher = createClientChunkWatcher({
+  dir: join(pluginDir, 'client'),
+  onChange: function () { console.log('client 分块已变化，已 stamp 入口触发 DSH HMR') },
+})
+
 const extraPatches = patches.map((path) => {
   assertInsideTmp(path)
   if (!existsSync(path)) throw new Error(`附加 patch 不存在：${path}`)
@@ -175,11 +181,17 @@ const child = process.platform === 'win32'
       { stdio: 'inherit', env, cwd: repoRoot },
     )
   : spawn('dsh', args, { stdio: 'inherit', env, cwd: repoRoot })
-child.on('exit', (code) => process.exit(code ?? 0))
+child.on('exit', (code) => {
+  clientChunkWatcher.close()
+  process.exit(code ?? 0)
+})
 child.on('error', (error) => {
   console.error(`启动失败：${error.message}`)
   process.exit(1)
 })
 
 // 让子进程的 Ctrl+C 走正常关闭。
-process.once('SIGINT', () => child.kill('SIGINT'))
+process.once('SIGINT', () => {
+  clientChunkWatcher.close()
+  child.kill('SIGINT')
+})

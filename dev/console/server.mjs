@@ -19,6 +19,7 @@ import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { startFakeAi } from './fake-ai.mjs'
 import { runScenario, scenarioList } from './scenarios.mjs'
+import { createClientChunkWatcher } from '../../scripts/client-hmr.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const repoRoot = resolve(here, '..', '..')
@@ -29,6 +30,10 @@ const versionRuntimeFile = join(versionStateRoot, 'runtime-state.json')
 const defaultVersionDir = '.tmp/dev-console/versions'
 const pluginDir = join(repoRoot, 'packages', 'plugin')
 const pluginBuild = join(pluginDir, 'scripts', 'build.mjs')
+const clientChunkWatcher = createClientChunkWatcher({
+  dir: join(pluginDir, 'client'),
+  onChange: function () { console.log('client 分块已变化，已 stamp 入口触发 DSH HMR') },
+})
 const serverEntry = join(repoRoot, 'packages', 'server', 'src', 'index.ts')
 const devDsh = join(repoRoot, 'scripts', 'dev-dsh.mjs')
 const pageFile = join(here, 'index.html')
@@ -2060,6 +2065,7 @@ async function ingestLog(req, res, side) {
 
 /** 静默关闭所有实例。 */
 function shutdown() {
+  clientChunkWatcher.close()
   if (sync.child !== null) {
     try {
       if (process.platform === 'win32') {
