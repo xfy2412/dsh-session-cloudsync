@@ -56,9 +56,7 @@ export interface SyncExecutionStatus {
 
 /**
  * 单会话同步状态：只读规划得出的方向与差值，供会话状态条使用。
- *
- * 与 `SyncDirectionStatus` 不同，它描述“规划看到的当前差异”，
- * 不依赖是否刚跑过一轮同步。
+ * 它描述“规划看到的当前差异”，不依赖是否刚跑过一轮同步。
  */
 export interface SessionSyncView {
   /** 会话 id。 */
@@ -149,7 +147,7 @@ export interface SyncTaskView {
   readonly stage?: SyncStage
   /** 为什么需要这一方向。 */
   readonly reason: 'local-ahead' | 'remote-ahead' | 'local-missing' | 'remote-missing' | 'checking' | 'blocked'
-  /** 计划阶段关系（新状态模型）；旧 reason 只供任务内部/兼容诊断使用。 */
+  /** 计划阶段关系（新状态模型）；任务 reason 用于调度与展示。 */
   readonly relation?: PlanRelation
   /** 执行结果（任务结束后写入）。 */
   readonly outcome?: ExecutionOutcome

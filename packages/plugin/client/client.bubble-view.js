@@ -1,11 +1,15 @@
 // dsh-session-cloudsync 浏览器分块：顶部同步气泡的纯视图模型。
-// 唯一数据源是 status.run.tasks；不读取旧 status.sessions 双轨字段。
+// 任务行来自 status.run.tasks；会话条件补充读取 status.sessions 的
+// relation/execution/resolution/lifecycle/cwdPending 新字段。
 window.__ModuleLoader__.load({
   id: 'dsh-session-cloudsync',
   chunk: 'client.bubble-view.js',
   factory: function (require) {
     return {
       create: function (imports) {
+        var _helpers = imports.helpers
+        var conditionOf = _helpers.conditionOf
+        var conditionTitleOf = _helpers.conditionTitleOf
         var STAGE_LABELS = {
           reading: '读取中',
           planning: '计算中',
@@ -22,6 +26,7 @@ window.__ModuleLoader__.load({
           'waiting-live': '会话已打开',
           'waiting-cwd': '等待 cwd 处理',
           'waiting-retry': '等待重试',
+          partial: '尾部待继续',
           done: '已完成',
           failed: '失败',
         }
@@ -37,7 +42,6 @@ window.__ModuleLoader__.load({
           projecting: true,
           attaching: true,
         }
-
         function clamp(value) {
           if (typeof value !== 'number' || !Number.isFinite(value)) return 0
           return Math.max(0, Math.min(1, value))
@@ -70,20 +74,19 @@ window.__ModuleLoader__.load({
         function waitingStageOf(task) {
           var raw = task.stage
           if (typeof raw === 'string' && raw.indexOf('waiting-') === 0) return raw
-          var error = typeof task.error === 'string' ? task.error : ''
-          if (task.outcome === 'exec.write-owned' || task.kind === 'write-owned'
-            || error.indexOf('写句柄') >= 0 || error.indexOf('DSH 打开') >= 0) return 'waiting-write'
-          if (task.kind === 'lease-held' || error.indexOf('租约') >= 0) return 'waiting-retry'
-          if (task.relation === 'plan.workspace-unmapped' || error.indexOf('未映射') >= 0) return 'waiting-cwd'
-          if (error.indexOf('正在运行') >= 0 || error.indexOf('打开') >= 0) return 'waiting-live'
+          if (task.outcome === 'exec.write-owned' || task.kind === 'write-owned') return 'waiting-write'
+          if (task.relation === 'plan.workspace-unmapped') return 'waiting-cwd'
           return 'waiting-retry'
         }
 
         function visualStageOf(task, direction) {
           var raw = typeof task.stage === 'string' ? task.stage : ''
+          if (task.outcome === 'exec.partial') {
+            return { stage: 'partial', stageText: STAGE_LABELS.partial, waiting: true, running: false, transfer: false }
+          }
           if (task.state === 'done') return { stage: 'done', stageText: STAGE_LABELS.done, waiting: false, running: false, transfer: false }
           if (task.state === 'failed' || task.state === 'blocked') {
-            var diverged = task.outcome === 'exec.blocked' || task.kind === 'diverged' || task.relation === 'plan.history-diverged'
+            var diverged = task.kind === 'diverged' || task.relation === 'plan.history-diverged'
             return { stage: 'failed', stageText: diverged ? '历史分叉' : STAGE_LABELS.failed, waiting: false, running: false, transfer: false }
           }
           if (task.state === 'deferred') {
@@ -126,6 +129,55 @@ window.__ModuleLoader__.load({
           if (lease.errorKind === 'server') return '服务端错误；本机暂停上传并重试'
           if (lease.errorKind === 'config') return '服务端地址或 token 未配置全'
           return '全局同步租约丢失；本机暂停上传并重试'
+        }
+
+        function lifecycleOf(session, task) {
+          var lifecycle = session && session.lifecycle ? session.lifecycle : {}
+          return {
+            createdAt: typeof lifecycle.createdAt === 'number'
+              ? lifecycle.createdAt
+              : (task && typeof task.createdAt === 'number' ? task.createdAt : undefined),
+            formatVersion: typeof lifecycle.formatVersion === 'number'
+              ? lifecycle.formatVersion
+              : (task && typeof task.formatVersion === 'number' ? task.formatVersion : undefined),
+          }
+        }
+
+        /**
+         * 从新状态模型的 relation/execution/resolution 与任务错误里提取可处理项。
+         * 返回 null 表示正常进行或已完成、无需错误处理卡片。
+         */
+        function issueFromState(session, task, titleOf) {
+          var condition = conditionOf(session, task, null)
+          if (condition === null) return null
+          var div = session && session.sessionId ? String(session.sessionId) : (task && task.sessionId ? String(task.sessionId) : '')
+          if (div === '') return null
+          var life = lifecycleOf(session, task)
+          var title = sessionTitleOf(titleOf, div)
+          var execution = session && session.execution ? session.execution : {}
+          var kind = condition.kind
+          var taskState = task && task.state ? task.state : ''
+          var stage = kind === 'write-owned' ? 'waiting-write'
+            : kind === 'cwd' || kind === 'unmapped' ? 'waiting-cwd'
+              : kind === 'local-only' ? 'waiting-local'
+                : kind === 'partial' ? 'partial'
+                  : kind === 'lease-held' ? 'waiting-retry'
+                    : 'failed'
+          var severity = kind === 'diverged' || execution.outcome === 'exec.failed'
+            || taskState === 'failed'
+            ? 'failed'
+            : 'attention'
+          return {
+            sessionId: div,
+            title: title,
+            kind: kind,
+            conditionTitle: conditionTitleOf(kind),
+            message: condition.message || '',
+            stage: stage,
+            severity: severity,
+            createdAt: life.createdAt,
+            formatVersion: life.formatVersion,
+          }
         }
 
         /**
@@ -174,6 +226,28 @@ window.__ModuleLoader__.load({
               relation: task.relation || null,
             }
           })
+          var sessions = status && Array.isArray(status.sessions) ? status.sessions : []
+          var taskBySession = new Map()
+          tasks.forEach(function (task) {
+            taskBySession.set(String(task.sessionId || ''), task)
+          })
+          var sessionById = new Map()
+          sessions.forEach(function (session) {
+            var sessionId = String(session && session.sessionId ? session.sessionId : '')
+            if (sessionId !== '' && !sessionById.has(sessionId)) sessionById.set(sessionId, session)
+          })
+          var issues = []
+          var issueBySession = new Map()
+          rows.forEach(function (row) {
+            var task = taskBySession.get(row.sessionId) || null
+            var issue = issueFromState(sessionById.get(row.sessionId) || null, task, titleOf)
+            row.issue = issue
+            row.hasIssue = row.issue !== null
+            if (issue !== null && !issueBySession.has(row.sessionId)) {
+              issues.push(issue)
+              issueBySession.set(row.sessionId, issue)
+            }
+          })
           var total = rows.length
           var done = rows.filter(function (row) { return row.stage === 'done' }).length
           var runningRows = rows.filter(function (row) { return row.running })
@@ -183,6 +257,8 @@ window.__ModuleLoader__.load({
           var failedCount = rows.filter(function (row) { return row.state === 'failed' }).length
           var blockedCount = rows.filter(function (row) { return row.state === 'blocked' }).length
           var deferredCount = rows.filter(function (row) { return row.state === 'deferred' }).length
+          var failedIssues = issues.filter(function (issue) { return issue.severity === 'failed' }).length
+          var attentionIssues = issues.length - failedIssues
           var lease = status && status.deviceLease
           var leaseBlocked = !!(lease && (lease.state === 'foreign' || lease.state === 'lost'))
           var leaseText = leaseBlocked ? leaseTextOf(lease) : ''
@@ -191,7 +267,18 @@ window.__ModuleLoader__.load({
           var activeRow = runningRows.find(function (row) { return !row.waiting }) || null
           var phase = status && status.run ? status.run.phase : undefined
           var isRunning = !!(status && status.running)
-          var title = failedCount > 0 ? '同步失败'
+          var rowErrorCovered = rows.some(function (row) { return row.error !== '' })
+            || issues.some(function (issue) { return issue.severity === 'failed' })
+          var roundError = status && status.lastError && !rowErrorCovered
+            ? {
+              kind: status.lastError.kind || 'unknown',
+              title: conditionTitleOf(status.lastError.kind || 'unknown'),
+              message: typeof status.lastError.message === 'string' ? status.lastError.message : '',
+              retryCount: typeof status.retryCount === 'number' ? status.retryCount : 0,
+            }
+            : null
+          var roundFailed = failedCount > 0 || failedIssues > 0 || roundError !== null
+          var title = roundFailed ? '同步失败'
             : blockedCount > 0 ? '需要处理'
               : leaseBlocked ? '只读同步'
                 : isRunning
@@ -199,10 +286,12 @@ window.__ModuleLoader__.load({
                     : activeRow && runningRows.every(function (row) { return row.stage === 'uploading' }) ? '正在上传'
                       : activeRow && runningRows.every(function (row) { return row.stage === 'downloading' }) ? '正在下载'
                         : '正在同步')
-                  : waitingCount > 0 || queuedCount > 0 ? '等待处理'
-                    : deferredCount > 0 ? '部分待处理' : '同步完成'
+                  : issues.length > 0 ? '需要处理'
+                    : waitingCount > 0 || queuedCount > 0 ? '等待处理'
+                      : deferredCount > 0 ? '部分待处理' : '同步完成'
           var waitingTotal = waitingCount + queuedCount
-          var subtitle = failedCount > 0 ? '有任务未完成，已暂停'
+          var subtitle = failedCount > 0 || failedIssues > 0 ? '有任务未完成，已暂停'
+            : roundError !== null ? '本轮同步失败，等待重试'
             : blockedCount > 0 ? blockedCount + ' 个会话历史分叉，已阻止继续写入'
               : leaseBlocked ? leaseText
                 : isRunning
@@ -212,16 +301,24 @@ window.__ModuleLoader__.load({
                       + (scan && scan.currentSessionId ? ' · ' + sessionTitleOf(titleOf, scan.currentSessionId) : '')
                     : '已完成 ' + done + '/' + total
                       + (activeRow ? ' · 正在处理「' + activeRow.title + '」' : ''))
-                  : waitingTotal > 0 ? '已完成 ' + done + '/' + total + ' · ' + waitingTotal + ' 个等待'
-                    : deferredCount > 0 ? deferredCount + ' 个任务等待处理'
-                      : total === 0
-                        ? (status && status.lastSuccess ? '上次成功 ' + agoText(nowDate.getTime(), status.lastSuccess) : '没有待同步任务')
-                        : done + '/' + total + ' 已完成'
+                  : issues.length > 0
+                    ? (total > 0 ? '已完成 ' + done + '/' + total + ' · ' : '') + issues.length + ' 个会话待处理'
+                    : waitingTotal > 0 ? '已完成 ' + done + '/' + total + ' · ' + waitingTotal + ' 个等待'
+                      : deferredCount > 0 ? deferredCount + ' 个任务等待处理'
+                        : total === 0
+                          ? (status && status.lastSuccess ? '上次成功 ' + agoText(nowDate.getTime(), status.lastSuccess) : '没有待同步任务')
+                          : done + '/' + total + ' 已完成'
           var footerText = runningCount > 0
             ? runningCount + ' 个进行中' + (waitingTotal > 0 ? ' · ' + waitingTotal + ' 个等待' : '')
-            : failedCount > 0 ? failedCount + ' 个失败' + (waitingTotal > 0 ? ' · ' + waitingTotal + ' 个等待' : '')
-              : waitingTotal > 0 ? waitingTotal + ' 个等待'
-                : total === 0 ? '没有待同步任务' : '全部完成'
+              + (issues.length > 0 ? ' · ' + issues.length + ' 个待处理' : '')
+            : failedCount > 0 || failedIssues > 0
+              ? (failedCount > 0 ? failedCount : failedIssues) + ' 个失败'
+                + (waitingTotal > 0 ? ' · ' + waitingTotal + ' 个等待' : '')
+                + (issues.length > failedIssues ? ' · ' + attentionIssues + ' 个待处理' : '')
+              : roundError !== null ? '本轮同步失败'
+              : issues.length > 0 ? issues.length + ' 个待处理'
+                : waitingTotal > 0 ? waitingTotal + ' 个等待'
+                  : total === 0 ? '没有待同步任务' : '全部完成'
           var overallShow = total > 1 && (runningCount > 0 || waitingTotal > 0)
           var overallPercent = total === 0 ? 0 : Math.round(done / total * 100)
           return {
@@ -230,6 +327,9 @@ window.__ModuleLoader__.load({
             subtitle: subtitle,
             footerText: footerText,
             rows: rows,
+            issues: issues,
+            issueCount: issues.length,
+            lastError: roundError,
             counts: {
               total: total,
               done: done,
@@ -257,7 +357,7 @@ window.__ModuleLoader__.load({
             runningCount: runningCount,
             queued: queuedCount,
             waiting: waitingCount,
-            failed: failedCount > 0,
+            failed: roundFailed,
             blocked: blockedCount,
             deferred: deferredCount,
             scanning: scanning,

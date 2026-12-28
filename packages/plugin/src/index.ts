@@ -1760,9 +1760,6 @@ export function apply(ctx: Context, config: Config): void {
     attach: async (sessionId: string, mappedPath?: string): Promise<void> => {
       if (workspaceRegistry === undefined) throw new Error('workspaceRegistry 不可用')
       if (mappedPath === undefined || mappedPath === '') throw new Error('会话没有可用的本地工作区落点')
-      controller.updateProgress({
-        sessionId, direction: 'pull', phase: 'progress', stage: 'attaching', progress: 1,
-      })
       const workspace = (await workspaceRegistry.resolveByPath(mappedPath))
         ?? (await workspaceRegistry.create(mappedPath, 'Session Sync'))
       await workspace.attachSession(sessionId as SessionId)
@@ -2416,6 +2413,8 @@ export function apply(ctx: Context, config: Config): void {
           state: 'deferred', totalEvents: task.totalEvents, doneEvents: task.doneEvents,
           error: report.error ?? '会话未映射', outcome: 'exec.blocked',
           ...report.status === 'unmapped' ? { relation: 'plan.workspace-unmapped' } : {},
+          ...report.status === 'unmapped' && report.workspaceKey !== undefined
+            ? { workspaceKey: report.workspaceKey } : {},
         }
       }
       if (report.status === 'local-active' || report.status === 'write-owned' || report.status === 'local-ahead') {
@@ -2461,6 +2460,7 @@ export function apply(ctx: Context, config: Config): void {
         state: 'done',
         totalEvents: report.totalEvents ?? task.totalEvents,
         doneEvents: report.applied ?? report.totalEvents ?? task.totalEvents,
+        ...report.cwdNonPortable === true ? { cwdNonPortable: true } : {},
         outcome: report.status === 'partial'
           ? 'exec.partial'
           : report.status === 'tombstone' ? 'exec.blocked' : 'exec.succeeded',

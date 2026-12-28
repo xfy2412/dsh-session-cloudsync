@@ -241,9 +241,9 @@ deriveBubbleView({ status, setup, titleOf, now })
 
 **2026-12-27 进展：**
 
-- 已完成：步骤 1（`deriveBubbleView` 纯视图模型与单测）、步骤 2（手写分块兼容加载，采用上面的入口 `require.async` 组装方案）、步骤 3（styles 纯拆出并清理旧 `.push/.pull` 布局规则）、步骤 4（新逐会话卡片 Bubble 视图）、步骤 5 model/helpers/session-state、步骤 6 其他 views 拆分；
+- 已完成：步骤 1（`deriveBubbleView` 纯视图模型与单测）、步骤 2（手写分块兼容加载，采用上面的入口 `require.async` 组装方案）、步骤 3（styles 纯拆出并清理旧 `.push/.pull` 布局规则）、步骤 4（新逐会话卡片 Bubble 视图：会话行只展示进度与阶段，错误处理与操作集中在详情卡片，卡片按错误 kind 给出人类说明）、步骤 5 model/helpers/session-state、步骤 6 其他 views 拆分；
 - 未做：engine 拆分（步骤 7，本轮明确不做）、步骤 8 其余全局死代码清理；
-- 当前 `client/index.js` 532 行，15 个分块最大 `client.detail.js` 1137 行，均 `<1500`；未引入打包依赖。
+- 当前 `client/index.js` 532 行，15 个分块最大 `client.detail.js` 828 行，均 `<1500`；未引入打包依赖。
 - 开发者已实测真实 DSH 页面加载及旧版本路径，未发现拆分相关问题。
 
 ## 6. 验收
@@ -254,11 +254,12 @@ deriveBubbleView({ status, setup, titleOf, now })
 - 目标文件 `<1500` 行；导入路径兼容，无行为回归；
 - `client` 如采用 chunk/打包方案，需验证实际 DSH Web 页面加载、HMR 与支持版本范围。
 
-**当前验证状态（2026-12-27）：**
+**当前验证状态（2026-12-28）：**
 
-- 已通过：`pnpm run typecheck:plugin`、`pnpm run test:plugin`（281 项）、`pnpm run test:integration`（35 项）、客户端全部 `node --check`、`client-bubble-view.test.mjs`（`deriveBubbleView`）、`client-chunks.test.mjs`、`client-open-guard.test.mjs`（新/旧加载器两种模式）；
+- 已通过：`pnpm run typecheck:plugin`、`pnpm run test:plugin`（274 项）、`pnpm run test:integration`（35 项）、`tests/client-hmr.test.mjs`（2 项：手写分块变化后 stamp 入口）、客户端全部 `node --check`、`client-bubble-view.test.mjs`（`deriveBubbleView`、三层条件与整轮错误摘要）、`client-detail-card.test.mjs`（按错误 kind 的人类说明、分叉与 write-owned 条件）、`client-chunks.test.mjs`、`client-open-guard.test.mjs`（新/旧加载器两种模式）；
+- 已通过 MCP fresh 浏览器上下文验证：会话行只显示状态/进度、无行内处理按钮；分叉详情卡片显示“历史分叉”、分叉图与“接受远端 / 仅本地继续”；写入占用详情卡片显示重启 DSH 的完整说明；清理后旧 `.dssync-error` 条消失，服务端不可达时显示新整轮错误摘要「网络不可用 · 已重试 1 次」，原始 `fetch failed` 只在 tooltip；
 - 已通过：开发者在真实 DSH 环境手动回归（含旧版 DSH 源码 `0.2.1-rc.1` 与隔离 npm `0.2.2-rc.1` 的安装、加载路径），未发现问题；
-- 待确认：新气泡视图的真实页面视觉与交互手动回归；engine 拆分本轮明确不做。
+- HMR 说明：DSH 的 client HMR 只轮询入口 `client/index.js` 的 mtime/ctime/size 并据此生成 immutable 分块 revision；dev:panel 与 `scripts/dev-dsh.mjs` 现监听 `client/client.*.js` 分块，变更后自动 stamp 入口触发 DSH rebuilt。`dev:panel` 本身需重启一次加载 watcher；engine 拆分本轮明确不做。
 
 ## 7. 暂不做 / 待拍板
 

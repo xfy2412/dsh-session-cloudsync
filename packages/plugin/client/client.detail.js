@@ -16,13 +16,14 @@ window.__ModuleLoader__.load({
         var blockedEntryOf = _helpers.blockedEntryOf
         var decisionEntryOf = _helpers.decisionEntryOf
         var errorText = _helpers.errorText
-        var executionOfSession = _helpers.executionOfSession
         var findSession = _helpers.findSession
-        var relationOfSession = _helpers.relationOfSession
         var shieldIcon = _helpers.shieldIcon
         var shortDisplaySessionId = _helpers.shortDisplaySessionId
         var taskOf = _helpers.taskOf
         var writeClipboard = _helpers.writeClipboard
+        var conditionOf = _helpers.conditionOf
+        var detailConditionTitle = _helpers.conditionTitleOf
+        var detailConditionExplain = _helpers.conditionExplainOf
         var _sessionState = imports.sessionState
         var useActiveSession = _sessionState.useActiveSession
         var useActiveSessionLocal = _sessionState.useActiveSessionLocal
@@ -38,72 +39,8 @@ window.__ModuleLoader__.load({
          * 统一会话详情：气泡、底栏和列表打开保护都打开这里。
          * 只读现有 status/task/session-status 字段；操作仍走 Host 的既有 control。
          */
-        function detailConditionTitle(kind) {
-          switch (kind) {
-            case 'diverged': return '历史分叉'
-            case 'attachment': return '附件缺失'
-            case 'lease-held': return '等待同步租约'
-            case 'auth': return '设备认证失败'
-            case 'forbidden': return '没有同步权限'
-            case 'not-found': return '远端会话不存在'
-            case 'gone': return '远端会话已删除'
-            case 'quota': return '服务端空间不足'
-            case 'rate-limited': return '服务端限流'
-            case 'network': return '网络不可用'
-            case 'server': return '服务端错误'
-            case 'format': return '同步格式不兼容'
-            case 'crypto': return '同步内容无法解密'
-            case 'config': return '同步配置不完整'
-            case 'unmapped': return '工作区未映射'
-            case 'cwd': return 'cwd 在工作区外'
-            default: return '同步需要处理'
-          }
-        }
-
-        /**
-         * 只把真实存在的情况提升为诊断；正常会话不产生 unknown。
-         * @param session - 聚合会话状态。
-         * @param task - 当前任务。
-         * @param localMissing - 本机缺失附件数。
-         * @param view - /session-status 视图。
-         * @returns 诊断，或 null。
-         */
-        function detailConditionOf(session, task, localMissing, view) {
-          var blocked = blockedEntryOf(session)
-          var execution = executionOfSession(session)
-          var error = execution.error || {}
-          var kind = error.kind
-            ? error.kind
-            : task && task.kind
-              ? task.kind
-              : ''
-          var message = error.message
-            ? error.message
-            : task && task.error
-              ? task.error
-              : ''
-          if (blocked !== null || (task && task.state === 'blocked')) {
-            return { kind: kind === '' ? 'diverged' : kind, message: message || '会话历史已分叉' }
-          }
-          if (localMissing !== null && localMissing > 0) {
-            return { kind: 'attachment', message: '本机缺少 ' + localMissing + ' 个附件' }
-          }
-          if (task && task.state === 'failed' && message !== '') {
-            return { kind: kind === '' ? 'unknown' : kind, message }
-          }
-          if (task && task.state === 'deferred' && message !== '') {
-            return { kind: kind === '' ? 'unknown' : kind, message }
-          }
-          if (session && execution.outcome === 'exec.failed' && message !== '') {
-            return { kind: kind === '' ? 'unknown' : kind, message }
-          }
-          if (session && relationOfSession(session) === 'plan.workspace-unmapped') {
-            return { kind: 'unmapped', message: '远端会话的工作区尚未映射到本机' }
-          }
-          if (session && session.cwdPending) {
-            return { kind: 'cwd', message: '会话最后 cwd 在工作区外' }
-          }
-          return null
+        function detailConditionOf(session, task, localMissing) {
+          return conditionOf(session, task, localMissing)
         }
 
         /** 从错误文本提取首个不一致 seq；拿不到时返回 null，不伪造。 */
@@ -546,7 +483,7 @@ window.__ModuleLoader__.load({
           var viewForCard = stableView === null && liveLocalSeq === null
             ? null
             : Object.assign({}, stableView || {}, liveLocalSeq === null ? {} : { localLastSeq: liveLocalSeq })
-          var condition = detailConditionOf(session, task, localMissing, viewForCard)
+          var condition = detailConditionOf(session, task, localMissing)
           var localOnly = decision !== null && decision !== undefined
           var effectiveMode = mode === 'diagnosis' && condition !== null ? 'diagnosis' : 'overview'
           var graph = sessionGraphOf(viewForCard, condition, localOnly)
@@ -768,13 +705,13 @@ window.__ModuleLoader__.load({
                   display: 'flex', alignItems: 'center', gap: '10px', marginTop: '7px',
                 } },
                   h('div', { className: 'dssync-note warn', style: { flex: '1 1 auto', whiteSpace: 'normal' } },
-                    '⚠ ' + detailConditionTitle(condition.kind) + '：' + condition.message),
+              '⚠ ' + detailConditionTitle(condition.kind) + '：' + detailConditionExplain(condition.kind, condition.message)),
                   h('button', { className: 'dssync-pill', type: 'button', onClick: openDiagnosis }, '查看诊断'))
                 : null,
               effectiveMode === 'diagnosis' && condition !== null
                 ? h('div', null,
                   h('div', { className: 'dssync-note warn', style: { whiteSpace: 'normal', lineHeight: 1.6 } },
-                    detailConditionTitle(condition.kind) + '：' + condition.message),
+              detailConditionTitle(condition.kind) + '：' + detailConditionExplain(condition.kind, condition.message)),
                   h('details', { style: { marginTop: '8px' } },
                     h('summary', { style: { cursor: 'pointer', opacity: 0.7 } }, '技术细节'),
                     h('pre', {
@@ -823,255 +760,6 @@ window.__ModuleLoader__.load({
                   h('button', { className: 'dssync-mini', type: 'button', onClick: function () { debugPlayRunning('pull') } }, '模拟拉取中'),
                   h('button', { className: 'dssync-mini', type: 'button', onClick: debugReset }, '重置'))),
             ),
-            h(Toast, { model: model }))
-        }
-
-        function SessionDetailCardLegacy(props) {
-          var model = props.model
-          var state = useModel(model)
-          var target = state.detailSessionId === null || state.detailSessionId === undefined
-            ? ''
-            : String(state.detailSessionId)
-          var viewPair = useState(null)
-          var view = viewPair[0]
-          var setView = viewPair[1]
-          var busyPair = useState(false)
-          var busy = busyPair[0]
-          var setBusy = busyPair[1]
-          var localAttachments = useLocalAttachmentStatus(target)
-
-          useEffect(function () {
-            if (target === '') {
-              setView(null)
-              return undefined
-            }
-            var cancelled = false
-            model.sessionStatus(target).then(function (value) {
-              if (!cancelled) setView(value || null)
-            }, function () {
-              if (!cancelled) setView(null)
-            })
-            return function () { cancelled = true }
-          }, [target])
-
-          if (target === '') return null
-
-          var session = findSession(state.status, target)
-          var task = taskOf(state.status, target)
-          var blocked = blockedEntryOf(session)
-          var decision = decisionEntryOf(session)
-          var execution = executionOfSession(session)
-          var executionError = execution.error || {}
-          var kind = blocked && blocked.kind
-            ? blocked.kind
-            : task && task.kind
-              ? task.kind
-              : executionError.kind || 'unknown'
-          var error = blocked && blocked.message
-            ? blocked.message
-            : task && task.error
-              ? task.error
-              : executionError.message || ''
-          var live = (session && session.live === true) || (view && view.live === true)
-          var localLast = view && view.localLastSeq !== null && view.localLastSeq !== undefined
-            ? view.localLastSeq
-            : null
-          var remoteLast = view && view.remoteLastSeq !== null && view.remoteLastSeq !== undefined
-            ? view.remoteLastSeq
-            : null
-          var localMissing = localAttachments && localAttachments.data && typeof localAttachments.data.localMissing === 'number'
-            ? localAttachments.data.localMissing
-            : null
-          var createdAt = blocked && blocked.createdAt
-            ? blocked.createdAt
-            : task && task.createdAt
-              ? task.createdAt
-              : undefined
-          var formatVersion = blocked && blocked.formatVersion
-            ? blocked.formatVersion
-            : task && task.formatVersion
-              ? task.formatVersion
-              : undefined
-          var isDiverged = (session && relationOfSession(session) === 'plan.history-diverged'
-            && session.resolution === null) || kind === 'diverged' || (task && task.state === 'blocked')
-          var isLocalOnly = decision !== null && decision !== undefined
-          var title = isDiverged ? '会话历史分叉' : isLocalOnly ? '会话仅本地同步' : '会话同步详情'
-          var sessionTitle = ''
-          try {
-            sessionTitle = props.titleOf ? String(props.titleOf(target) || '') : ''
-          } catch (error) {
-            sessionTitle = ''
-          }
-          if (sessionTitle === '') sessionTitle = shortDisplaySessionId(target)
-          var explanation = isDiverged
-            ? '本机和远端都改过同一段历史，系统不能自动合并。接受远端会备份本机并生成替换脚本；仅本地继续会保留本机版本，但远端事件不会并入。'
-            : isLocalOnly
-              ? '这个会话只保留在本机，远端已有事件不会并入，本机新增事件也不会再上传。'
-              : error || (localMissing !== null && localMissing > 0
-                ? '本机缺少 ' + localMissing + ' 个附件；发送会被阻止。回到持有原件的设备推送，或从服务器补齐。'
-                : '当前没有需要处理的同步错误。')
-          var diagnostic = [
-            '插件：dsh-session-cloudsync',
-            '会话：' + target,
-            '分类：' + kind,
-            localLast === null ? '本地 seq：未知' : '本地 seq：' + localLast,
-            remoteLast === null ? '远端 seq：未知' : '远端 seq：' + remoteLast,
-            error === '' ? '无原始错误' : '原始错误：' + error,
-          ].join('\n')
-
-          function close() {
-            if (!busy) model.closeDetail()
-          }
-
-          function acceptRemote() {
-            if (busy) return
-            setBusy(true)
-            model.prepareReplace(target).then(function (result) {
-              setBusy(false)
-              if (!result || result.ok !== true) {
-                model.toast((result && result.error && result.error.message) || '生成覆盖脚本失败', true)
-                return
-              }
-              model.closeDetail()
-            }, function (errorValue) {
-              setBusy(false)
-              model.toast(errorText(errorValue), true)
-            })
-          }
-
-          function onlyLocal() {
-            if (busy || createdAt === undefined || formatVersion === undefined) return
-            setBusy(true)
-            model.resolveBlocked(target, 'ignore', createdAt, formatVersion).then(function (result) {
-              setBusy(false)
-              if (!result || result.ok !== true) {
-                model.toast((result && result.error && result.error.message) || '处理失败', true)
-                return
-              }
-              model.toast('已改为仅本地继续')
-              model.closeDetail()
-            }, function (errorValue) {
-              setBusy(false)
-              model.toast(errorText(errorValue), true)
-            })
-          }
-
-          function restoreSync() {
-            if (busy || decision === null || decision === undefined
-              || decision.createdAt === undefined || decision.formatVersion === undefined) return
-            setBusy(true)
-            model.resolveBlocked(target, 'restore', decision.createdAt, decision.formatVersion).then(function (result) {
-              setBusy(false)
-              if (!result || result.ok !== true) {
-                model.toast((result && result.error && result.error.message) || '恢复失败', true)
-                return
-              }
-              model.toast('已恢复同步拦截')
-              model.closeDetail()
-            }, function (errorValue) {
-              setBusy(false)
-              model.toast(errorText(errorValue), true)
-            })
-          }
-
-          function retry() {
-            if (busy) return
-            setBusy(true)
-            model.syncNow().then(function (result) {
-              setBusy(false)
-              if (result && result.ok === false) model.toast(result.message || '同步失败', true)
-            }, function (errorValue) {
-              setBusy(false)
-              model.toast(errorText(errorValue), true)
-            })
-          }
-
-          function checkAttachments() {
-            if (busy) return
-            setBusy(true)
-            model.repairAttachments(target).then(function (result) {
-              setBusy(false)
-              if (!result || typeof result.scanned !== 'number') {
-                model.toast('附件检查没有返回结果', true)
-                return
-              }
-              var failed = Array.isArray(result.failed) ? result.failed.length : 0
-              model.toast('附件扫描 ' + result.scanned + ' 个，缺失 ' + result.missing + ' 个，补齐 ' + result.downloaded + ' 个'
-                + (failed > 0 ? '；' + failed + ' 个失败' : ''), failed > 0)
-            }, function (errorValue) {
-              setBusy(false)
-              model.toast(errorText(errorValue), true)
-            })
-          }
-
-          function copyDiagnostic() {
-            writeClipboard(diagnostic).then(function () {
-              model.toast('诊断已复制')
-            }, function () {
-              model.toast('复制失败，请手动选择', true)
-            })
-          }
-
-          return h('div', {
-            className: 'dssync dssync-overlay',
-            role: 'dialog',
-            'aria-modal': 'true',
-            'aria-label': title,
-            onClick: function (event) { if (event.target === event.currentTarget) close() },
-          },
-            h('div', { className: 'dssync-wizard', style: { width: 'min(560px, 100%)' } },
-              h('div', { className: 'dssync-wizard-head' },
-                h('div', { className: 'dssync-wizard-icon' }, isDiverged || error !== '' ? '!' : 'i'),
-                h('div', null,
-                  h('h2', null, title),
-                  h('p', null, sessionTitle + ' · ' + shortDisplaySessionId(target)))),
-              h('div', {
-                className: 'dssync-note' + (isDiverged || isLocalOnly || error !== '' || (localMissing !== null && localMissing > 0) ? ' warn' : ''),
-                style: { whiteSpace: 'normal', lineHeight: 1.6 },
-              }, explanation),
-              h('div', { className: 'dssync-note', style: { whiteSpace: 'normal' } },
-                '本地 seq：' + (localLast === null ? '未知' : localLast)
-                + ' · 远端 seq：' + (remoteLast === null ? '未知' : remoteLast)
-                + (localMissing === null ? '' : ' · 本机附件缺失：' + localMissing)
-                + (live ? ' · 会话正在运行' : '')),
-              h('div', { className: 'dssync-wizard-foot', style: { flexWrap: 'wrap' } },
-                isDiverged ? h('button', {
-                  className: 'dssync-pill primary', type: 'button', disabled: busy,
-                  title: '备份本地后生成替换脚本；脚本执行时会自行检查 DSH 是否仍在运行',
-                  onClick: acceptRemote,
-                }, '接受远端') : null,
-                isDiverged && !isLocalOnly ? h('button', {
-                  className: 'dssync-pill', type: 'button',
-                  disabled: busy || createdAt === undefined || formatVersion === undefined,
-                  title: '保留本机版本并停止该会话同步；远端事件不会并入',
-                  onClick: onlyLocal,
-                }, '仅本地继续') : null,
-                isLocalOnly ? h('button', {
-                  className: 'dssync-pill', type: 'button', disabled: busy,
-                  onClick: restoreSync,
-                }, '恢复同步') : null,
-                h('button', {
-                  className: 'dssync-pill', type: 'button', disabled: busy,
-                  onClick: checkAttachments,
-                }, '检查附件'),
-                h('button', {
-                  className: 'dssync-pill', type: 'button', disabled: busy || live,
-                  onClick: retry,
-                }, '重试同步'),
-                h('button', {
-                  className: 'dssync-pill', type: 'button', disabled: busy,
-                  onClick: copyDiagnostic,
-                }, '复制诊断'),
-                h('span', { className: 'spacer' }),
-                h('button', { className: 'dssync-pill', type: 'button', onClick: close }, '关闭')),
-              h('details', { style: { marginTop: '12px' } },
-                h('summary', { style: { cursor: 'pointer', opacity: 0.7 } }, '技术细节'),
-                h('pre', {
-                  style: {
-                    margin: '8px 0 0', padding: '10px', borderRadius: '8px', background: 'rgba(127,127,127,.08)',
-                    whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: '11px', lineHeight: 1.5,
-                  },
-                }, diagnostic))),
             h(Toast, { model: model }))
         }
 
@@ -1130,6 +818,9 @@ window.__ModuleLoader__.load({
         return {
           SessionDetailCard: SessionDetailCard,
           ReplaceDialog: ReplaceDialog,
+          detailConditionExplain: detailConditionExplain,
+          detailConditionOf: detailConditionOf,
+          detailConditionTitle: detailConditionTitle,
         }
       },
     }

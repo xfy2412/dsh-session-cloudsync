@@ -283,24 +283,150 @@ window.__ModuleLoader__.load({
           return isActiveStage(stage) || isWaitingStage(stage)
         }
 
+        var CONDITION_TITLES = {
+          diverged: '历史分叉',
+          attachment: '附件缺失',
+          'lease-held': '等待同步租约',
+          auth: '设备认证失败',
+          forbidden: '没有同步权限',
+          'not-found': '远端会话不存在',
+          gone: '远端会话已删除',
+          quota: '服务端空间不足',
+          'rate-limited': '服务端限流',
+          network: '网络不可用',
+          server: '服务端错误',
+          format: '同步格式不兼容',
+          crypto: '同步内容无法解密',
+          config: '同步配置不完整',
+          unmapped: '工作区未映射',
+          cwd: 'cwd 在工作区外',
+          'write-owned': '会话已被 DSH 打开',
+          'local-only': '仅本地继续',
+          partial: '部分同步',
+          unknown: '同步需要处理',
+        }
+
+        /* 文案只按分类给出；原始 message 只进 tooltip 和技术细节。 */
+        var CONDITION_EXPLAINS = {
+          diverged: '本机和远端都改过同一段历史，系统不能自动合并。接受远端会备份本机并生成替换脚本；仅本地继续会保留本机版本，但远端事件不会并入。',
+          'write-owned': '写句柄被 DSH 官方占用，本机暂时无法拉取。关闭或切换当前会话不会释放写句柄；请完全退出并重启 DSH，重启后等待同步拉取完成，期间不要打开这个会话。',
+          'lease-held': '另一台设备持有全局单写者租约，本机当前只拉取；等租约释放后会自动重试。',
+          attachment: '本机缺少会话引用的附件；回到持有原件的设备推送，或从服务器补齐后再发送。',
+          auth: '设备 token 无效或已被吊销，请到设置页重新填写有效 token 后重试。',
+          forbidden: '当前 token 没有同步权限，请检查设备权限或联系服务端管理员。',
+          'not-found': '远端找不到这个会话；确认服务端地址与同步记录，或检查会话是否已被删除。',
+          gone: '远端会话已删除，本机保留的副本不会再同步。',
+          quota: '服务端存储空间不足，清理远端空间或扩容后再同步。',
+          'rate-limited': '服务端暂时限流，稍后会自动重试；也可以稍后再手动同步。',
+          network: '无法连接服务端，请检查网络、服务端地址与反向代理；恢复后会自动重试。',
+          server: '服务端返回错误，稍后会重试；如果持续出现，请查看服务端日志。',
+          format: '同步数据格式不兼容，请确认本机与远端使用兼容的插件和服务端版本。',
+          crypto: '同步内容无法用当前口令解密，请确认各设备使用同一同步口令、盐与服务端地址。',
+          config: '服务端地址、token 或同步口令配置不完整，请到设置页补全。',
+          unmapped: '远端会话所属工作区尚未映射到本机，请到设置页完成一次性工作区映射。',
+          cwd: '会话最后的 cwd 在工作区外，可能无法正确恢复。可以选择修正 cwd（追加修正并推送）或仍然导入（保留原 cwd）。',
+          'local-only': '已选择仅本地继续：远端事件不会并入，本机新增事件也不会再上传。恢复同步后会重新检查分叉。',
+          partial: '已拉取到安全边界，尾部事件仍待继续同步；稍后会自动补齐。',
+          unknown: '同步遇到未分类的问题，稍后会自动重试；如果持续出现，请查看技术细节并复制诊断信息。',
+        }
+
+        function conditionTitleOf(kind) {
+          return CONDITION_TITLES[kind] || CONDITION_TITLES.unknown
+        }
+
+        function conditionExplainOf(kind) {
+          return CONDITION_EXPLAINS[kind] || CONDITION_EXPLAINS.unknown
+        }
+
+        /**
+         * 从三层状态与会话条件推导诊断；分类只读结构化字段，不匹配 message。
+         * @returns 条件对象，或 null。
+         */
+        function conditionOf(session, task, localMissing) {
+          var execution = executionOfSession(session)
+          var error = execution.error || {}
+          var relation = session && typeof session.relation === 'string'
+            ? session.relation
+            : (task && typeof task.relation === 'string' ? task.relation : '')
+          var taskRelation = task && typeof task.relation === 'string' ? task.relation : ''
+          var resolution = session && typeof session.resolution === 'string' ? session.resolution : null
+          var taskState = task && task.state ? task.state : ''
+          var kind = typeof error.kind === 'string' && error.kind !== ''
+            ? error.kind
+            : (task && typeof task.kind === 'string' && task.kind !== '' ? task.kind : '')
+          var message = typeof error.message === 'string' && error.message !== ''
+            ? error.message
+            : (task && typeof task.error === 'string' ? task.error : '')
+          var outcome = execution.outcome || (task && task.outcome) || ''
+          var effectiveRelation = relation || taskRelation
+          var blocked = blockedEntryOf(session)
+
+          if (resolution === 'resolution.local-only') {
+            return { kind: 'local-only', message: message || '已选择仅本地继续；远端事件不会并入' }
+          }
+          if (effectiveRelation === 'plan.history-diverged' || blocked !== null
+            || kind === 'diverged'
+            || (taskState === 'blocked' && (kind === '' || kind === 'unknown'))) {
+            return { kind: 'diverged', message: message || (blocked && blocked.message) || '会话历史已分叉' }
+          }
+          if (outcome === 'exec.write-owned' || kind === 'write-owned') {
+            return { kind: 'write-owned', message: message || '会话已被 DSH 打开，无法占用写句柄' }
+          }
+          if (localMissing !== null && localMissing !== undefined && localMissing > 0) {
+            return { kind: 'attachment', message: '本机缺少 ' + localMissing + ' 个附件' }
+          }
+          if (outcome === 'exec.partial') {
+            return { kind: 'partial', message: message || '已拉取到安全边界，尾部待继续' }
+          }
+          if (kind !== '' && kind !== 'unknown' && outcome !== 'exec.succeeded') {
+            return { kind: kind, message: message }
+          }
+          if (effectiveRelation === 'plan.workspace-unmapped') {
+            return { kind: 'unmapped', message: message || '远端会话的工作区尚未映射到本机' }
+          }
+          if ((session && session.cwdPending === true) || (task && task.stage === 'waiting-cwd')) {
+            return { kind: 'cwd', message: message || '会话最后 cwd 在工作区外' }
+          }
+          if (kind === 'unknown' || outcome === 'exec.failed' || taskState === 'failed') {
+            return { kind: 'unknown', message: message }
+          }
+          return null
+        }
+
         function statusDot(status) {
           if (status === null) return 'warn'
           var sessions = Array.isArray(status.sessions) ? status.sessions : []
-          var tasks = statusTasks(status) || []
+          var tasks = status && status.run && Array.isArray(status.run.tasks) ? status.run.tasks : []
           if (tasks.some(function (task) { return task.state === 'running' || task.state === 'checking' })) return 'syncing'
           if (tasks.some(function (task) { return task.state === 'failed' || task.state === 'blocked' })) return 'bad'
           if (tasks.some(function (task) { return task.state === 'deferred' })) return 'warn'
-          if (sessions.some(function (session) { return isActiveStage(sessionStage(session)) })) return 'syncing'
-          if (sessions.some(function (session) { return isWaitingStage(sessionStage(session)) })) return 'waiting'
+          if (sessions.some(function (session) {
+            var execution = executionOfSession(session)
+            return execution.phase === 'exec.running' || execution.phase === 'exec.holding'
+          })) return 'syncing'
           if (status.running) return 'syncing'
           if (status.lastError !== null) return 'bad'
           var lease = status.deviceLease
           if (lease && (lease.state === 'foreign' || lease.state === 'lost')) return 'warn'
-          if (sessions.some(function (session) { return sessionPhase(session) === 'failed' || sessionPhase(session) === 'blocked' })) return 'bad'
           if (sessions.some(function (session) {
-            return sessionPhase(session) === 'deferred' || session.cwdPending === true
+            var execution = executionOfSession(session)
+            return execution.outcome === 'exec.failed'
+          })) return 'bad'
+          if (sessions.some(function (session) {
+            var execution = executionOfSession(session)
+            var relation = relationOfSession(session)
+            return execution.outcome === 'exec.blocked'
+              || execution.outcome === 'exec.partial'
+              || execution.outcome === 'exec.write-owned'
+              || execution.phase === 'exec.queued'
+              || session.cwdPending === true
+              || session.resolution === 'resolution.local-only'
+              || relation === 'plan.workspace-unmapped'
+              || relation === 'plan.history-diverged'
           })) return 'warn'
-          if (sessions.some(function (session) { return session.resolution === 'resolution.local-only' })) return 'warn'
+          if (sessions.some(function (session) {
+            return isActiveStage(sessionStage(session)) || isWaitingStage(sessionStage(session))
+          })) return 'warn'
           if (status.configured) return 'ok'
           return 'warn'
         }
@@ -378,21 +504,6 @@ window.__ModuleLoader__.load({
           return session && session.relation ? session.relation : 'plan.in-sync'
         }
 
-        function sessionPhase(session) {
-          if (!session) return null
-          var execution = executionOfSession(session)
-          var relation = relationOfSession(session)
-          if (relation === 'plan.history-diverged' && session.resolution === null) return 'blocked'
-          if (execution.outcome === 'exec.failed') return 'failed'
-          if (execution.phase === 'exec.running') return 'running'
-          if (execution.outcome === 'exec.succeeded' || relation === 'plan.in-sync') return 'done'
-          if (relation === 'plan.remote-ahead' || relation === 'plan.local-ahead'
-            || relation === 'plan.local-missing' || relation === 'plan.remote-missing'
-            || relation === 'plan.workspace-unmapped') return 'deferred'
-          if (relation === 'plan.remote-deleted') return 'skipped'
-          return execution.phase === 'exec.queued' || execution.phase === 'exec.holding' ? 'planned' : 'deferred'
-        }
-
         function blockedEntryOf(session) {
           if (!session || relationOfSession(session) !== 'plan.history-diverged'
             || session.resolution === 'resolution.local-only') return null
@@ -432,18 +543,8 @@ window.__ModuleLoader__.load({
           return null
         }
 
-        /** 一个会话当前的同步保护状态：正在应用 / 开放尾 / 待 cwd 决策 / 已分叉。 */
-        function statusTasks(status) {
-          if (!status || !status.run) return null
-          if (Array.isArray(status.run.tasks)) return status.run.tasks
-          // 任务完成后 controller 会移除空任务表，但 run.mode 仍标记本轮是新任务模式。
-          if (status.run.mode === 'auto' || status.run.mode === 'manual') return []
-          return null
-        }
-
         function taskOf(status, sessionId) {
-          var tasks = statusTasks(status)
-          if (tasks === null) return null
+          var tasks = status && status.run && Array.isArray(status.run.tasks) ? status.run.tasks : []
           for (var index = 0; index < tasks.length; index += 1) {
             if (tasks[index].sessionId === sessionId) return tasks[index]
           }
@@ -586,6 +687,9 @@ window.__ModuleLoader__.load({
           stageLabel: stageLabel,
           sessionOngoing: sessionOngoing,
           statusDot: statusDot,
+          conditionTitleOf: conditionTitleOf,
+          conditionExplainOf: conditionExplainOf,
+          conditionOf: conditionOf,
           leaseErrorText: leaseErrorText,
           shortDisplaySessionId: shortDisplaySessionId,
           displaySessionTitle: displaySessionTitle,
@@ -593,11 +697,9 @@ window.__ModuleLoader__.load({
           findSession: findSession,
           executionOfSession: executionOfSession,
           relationOfSession: relationOfSession,
-          sessionPhase: sessionPhase,
           blockedEntryOf: blockedEntryOf,
           decisionEntryOf: decisionEntryOf,
           sessionTargetId: sessionTargetId,
-          statusTasks: statusTasks,
           taskOf: taskOf,
           sessionState: sessionState,
           sessionBlockReason: sessionBlockReason,

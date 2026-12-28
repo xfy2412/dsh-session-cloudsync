@@ -5,17 +5,27 @@ import { test } from 'node:test'
 import vm from 'node:vm'
 
 const SOURCE = readFileSync(fileURLToPath(new URL('../client/client.bubble-view.js', import.meta.url)), 'utf8')
+const HELPERS_SOURCE = readFileSync(fileURLToPath(new URL('../client/client.helpers.js', import.meta.url)), 'utf8')
 
 /** 加载纯视图分块。 */
 function loadDeriveBubbleView() {
+  let helpersRegistration
   let registration
   const sandbox = {
     window: { __ModuleLoader__: { load(config) { registration = config } } },
   }
   vm.createContext(sandbox)
+  sandbox.window.__ModuleLoader__.load = (config) => {
+    if (config.chunk === 'client.helpers.js') helpersRegistration = config
+    else registration = config
+  }
+  vm.runInContext(HELPERS_SOURCE, sandbox, { filename: 'client.helpers.js' })
   vm.runInContext(SOURCE, sandbox, { filename: 'client.bubble-view.js' })
   assert.equal(registration.chunk, 'client.bubble-view.js')
-  return registration.factory(() => { throw new Error('unexpected require') }).create({}).deriveBubbleView
+  const helpers = helpersRegistration.factory(() => { throw new Error('unexpected require') })
+    .create({ runtime: { h: () => null } })
+  return registration.factory(() => { throw new Error('unexpected require') })
+    .create({ helpers }).deriveBubbleView
 }
 
 const titles = {
@@ -181,4 +191,202 @@ test('只读租约优先显示租约提示', () => {
   assert.equal(view.leaseBlocked, true)
   assert.equal(view.title, '只读同步')
   assert.equal(view.subtitle, '另一台设备持有全局同步锁；本机当前只拉取')
+})
+
+test('错误处理项从新 relation/execution/resolution 状态生成分叉条件', () => {
+  const session = {
+    sessionId: 'session-b',
+    relation: 'plan.history-diverged',
+    resolution: null,
+    lifecycle: { createdAt: 11, formatVersion: 4 },
+    execution: {
+      phase: 'exec.finished',
+      outcome: 'exec.blocked',
+      error: { kind: 'diverged', message: '共享前缀不一致' },
+    },
+    cwdPending: false,
+  }
+  const view = deriveBubbleView({
+    status: {
+      running: false,
+      sessions: [session],
+      run: { id: 9, state: 'finished', tasks: [task({ sessionId: 'session-b', state: 'blocked', stage: 'failed', kind: 'diverged', outcome: 'exec.blocked', error: '共享前缀不一致' })] },
+    },
+    setup: { configured: true },
+    titleOf: (id) => titles[id],
+    now: 1000,
+  })
+  assert.equal(view.issues.length, 1)
+  const issue = view.issues[0]
+  assert.equal(issue.sessionId, 'session-b')
+  assert.equal(issue.kind, 'diverged')
+  assert.equal(issue.conditionTitle, '历史分叉')
+  assert.equal(issue.message, '共享前缀不一致')
+  assert.equal(issue.stage, 'failed')
+  assert.equal(issue.actions, undefined)
+  assert.equal(issue.createdAt, 11)
+  assert.equal(issue.formatVersion, 4)
+  assert.equal(view.rows[0].hasIssue, true)
+  assert.equal(view.rows[0].issue.kind, 'diverged')
+})
+
+test('仅本地继续与 cwd 处理项挂到对应任务行，行内不再携带操作列表', () => {
+  const localOnly = {
+    sessionId: 'session-l',
+    relation: 'plan.history-diverged',
+    resolution: 'resolution.local-only',
+    lifecycle: { createdAt: 21, formatVersion: 4 },
+    execution: { phase: 'exec.finished', error: { kind: 'diverged', message: '已忽略分叉' } },
+    cwdPending: false,
+  }
+  const cwd = {
+    sessionId: 'session-cwd',
+    relation: 'plan.remote-ahead',
+    resolution: null,
+    lifecycle: { createdAt: 31, formatVersion: 4 },
+    execution: { phase: 'exec.finished', outcome: 'exec.succeeded' },
+    cwdPending: true,
+  }
+  const view = deriveBubbleView({
+    status: {
+      running: false,
+      sessions: [localOnly, cwd],
+      run: { id: 10, state: 'finished', tasks: [
+        task({ sessionId: 'session-l', direction: 'pull', state: 'deferred', kind: 'diverged', error: '已忽略分叉' }),
+        task({ sessionId: 'session-cwd', direction: 'pull', state: 'done', stage: 'done', progress: 1 }),
+      ] },
+    },
+    setup: { configured: true },
+    titleOf: (id) => titles[id] || id,
+    now: 1000,
+  })
+  assert.equal(view.rows.length, 2)
+  assert.equal(view.issues.length, 2)
+  const bySession = Object.fromEntries(view.issues.map((issue) => [issue.sessionId, issue]))
+  assert.equal(bySession['session-l'].kind, 'local-only')
+  assert.equal(bySession['session-l'].conditionTitle, '仅本地继续')
+  assert.equal(bySession['session-l'].stage, 'waiting-local')
+  assert.equal(bySession['session-l'].actions, undefined)
+  assert.equal(bySession['session-l'].createdAt, 21)
+  assert.equal(bySession['session-cwd'].kind, 'cwd')
+  assert.equal(bySession['session-cwd'].conditionTitle, 'cwd 在工作区外')
+  assert.equal(bySession['session-cwd'].stage, 'waiting-cwd')
+  assert.equal(bySession['session-cwd'].actions, undefined)
+  assert.equal(view.title, '需要处理')
+  assert.equal(view.subtitle, '已完成 1/2 · 2 个会话待处理')
+  assert.equal(view.footerText, '2 个待处理')
+  assert.equal(view.failed, false)
+})
+
+test('普通错误按错误分类生成标题，写占用不显示为失败', () => {
+  const status = {
+    running: false,
+    sessions: [],
+    run: { id: 11, state: 'finished', tasks: [
+      task({ sessionId: 'session-x', direction: 'pull', state: 'failed', stage: 'failed', kind: 'auth', error: 'token 已失效' }),
+      task({ sessionId: 'session-y', direction: 'pull', state: 'deferred', stage: 'waiting-write', outcome: 'exec.write-owned', kind: 'write-owned', error: '会话已被 DSH 打开，无法占用写句柄' }),
+    ] },
+  }
+  const view = deriveBubbleView({ status, setup: { configured: true }, titleOf: (id) => titles[id] || id, now: 1000 })
+  const auth = view.issues.find((issue) => issue.sessionId === 'session-x')
+  const writeOwned = view.issues.find((issue) => issue.sessionId === 'session-y')
+  assert.equal(auth.kind, 'auth')
+  assert.equal(auth.conditionTitle, '设备认证失败')
+  assert.equal(auth.severity, 'failed')
+  assert.equal(writeOwned.kind, 'write-owned')
+  assert.equal(writeOwned.conditionTitle, '会话已被 DSH 打开')
+  assert.equal(writeOwned.stage, 'waiting-write')
+  assert.equal(writeOwned.severity, 'attention')
+  assert.equal(view.failed, true)
+})
+
+test('部分完成显示尾部待继续，不按已完成或失败处理', () => {
+  const view = deriveBubbleView({
+    status: {
+      running: false,
+      run: { id: 12, state: 'finished', tasks: [
+        task({
+          sessionId: 'session-p', direction: 'pull', state: 'done', stage: 'done',
+          relation: 'plan.remote-ahead', outcome: 'exec.partial', error: '尾部待继续',
+        }),
+      ] },
+    },
+    setup: { configured: true }, titleOf: (id) => titles[id] || id, now: 1000,
+  })
+  const row = view.rows[0]
+  assert.equal(row.stage, 'partial')
+  assert.equal(row.stageText, '尾部待继续')
+  assert.equal(row.waiting, true)
+  assert.equal(view.done, 0)
+  assert.equal(view.title, '需要处理')
+  assert.equal(row.issue.kind, 'partial')
+  assert.equal(row.issue.conditionTitle, '部分同步')
+})
+
+test('unknown 的主文案固定，原始 message 只作为 issue 技术信息保留', () => {
+  const raw = '写句柄被占用，同时租约丢失（历史分叉）'
+  const view = deriveBubbleView({
+    status: {
+      running: false,
+      run: { id: 13, state: 'finished', tasks: [
+        task({ sessionId: 'session-u', state: 'failed', stage: 'failed', outcome: 'exec.failed', kind: 'unknown', error: raw }),
+      ] },
+    },
+    setup: { configured: true }, titleOf: (id) => titles[id] || id, now: 1000,
+  })
+  assert.equal(view.rows[0].stage, 'failed')
+  assert.equal(view.rows[0].issue.kind, 'unknown')
+  assert.equal(view.rows[0].issue.conditionTitle, '同步需要处理')
+  assert.equal(view.rows[0].issue.message, raw)
+})
+
+test('整轮错误摘要只在没有被会话行错误覆盖时出现，且只带分类和重试次数', () => {
+  const standalone = deriveBubbleView({
+    status: {
+      running: false,
+      retryCount: 2,
+      lastError: { kind: 'server', message: '服务端 503 原始文本', at: 900 },
+      run: { id: 14, state: 'finished', tasks: [] },
+    },
+    setup: { configured: true }, titleOf: (id) => titles[id] || id, now: 1000,
+  })
+  assert.deepEqual(
+    { kind: standalone.lastError.kind, title: standalone.lastError.title, retryCount: standalone.lastError.retryCount },
+    { kind: 'server', title: '服务端错误', retryCount: 2 },
+  )
+  assert.equal(standalone.lastError.message, '服务端 503 原始文本')
+  assert.equal(standalone.title, '同步失败')
+  assert.equal(standalone.failed, true)
+
+  const covered = deriveBubbleView({
+    status: {
+      running: false,
+      retryCount: 1,
+      lastError: { kind: 'server', message: '服务端 503', at: 900 },
+      run: { id: 15, state: 'finished', tasks: [
+        task({ sessionId: 'session-a', state: 'failed', stage: 'failed', kind: 'server', outcome: 'exec.failed', error: '服务端 503' }),
+      ] },
+    },
+    setup: { configured: true }, titleOf: (id) => titles[id] || id, now: 1000,
+  })
+  assert.equal(covered.lastError, null)
+  assert.equal(covered.title, '同步失败')
+})
+
+test('等待阶段只看结构化字段，不因错误文本出现“租约/写句柄”而改变阶段', () => {
+  const view = deriveBubbleView({
+    status: {
+      running: false,
+      run: { id: 16, state: 'finished', tasks: [
+        task({
+          sessionId: 'session-w', direction: 'pull', state: 'deferred', kind: 'network',
+          relation: 'plan.remote-ahead', error: '写句柄被占用，租约丢失，历史分叉',
+        }),
+      ] },
+    },
+    setup: { configured: true }, titleOf: (id) => titles[id] || id, now: 1000,
+  })
+  assert.equal(view.rows[0].stage, 'waiting-retry')
+  assert.equal(view.rows[0].issue.kind, 'network')
+  assert.equal(view.rows[0].hasIssue, true)
 })

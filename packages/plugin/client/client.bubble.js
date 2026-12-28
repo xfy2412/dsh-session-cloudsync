@@ -363,7 +363,6 @@ window.__ModuleLoader__.load({
           var running = !!(status && status.running)
           var failed = view.failed
           var blockedCount = view.blocked
-          var leaseBlocked = view.leaseBlocked
 
           function clearBlur() {
             if (blurTimer.current !== null) { clearTimeout(blurTimer.current); blurTimer.current = null }
@@ -483,7 +482,7 @@ window.__ModuleLoader__.load({
           }
 
           function openRow(row) {
-            var diagnosis = row.state === 'failed' || row.state === 'blocked' || row.state === 'deferred'
+            var diagnosis = row.hasIssue || row.error !== '' || row.state === 'failed' || row.state === 'blocked' || row.state === 'deferred'
             model.openDetail(row.sessionId, diagnosis ? 'diagnosis' : 'overview')
           }
 
@@ -564,8 +563,14 @@ window.__ModuleLoader__.load({
                   ? h('div', { className: 'dssync-note dssync-idle' }, syncIdleLine(new Date(), idleTick, status ? status.lastSuccess : null))
                   : undefined,
               })),
-              leaseBlocked ? h('div', { className: 'dssync-error' }, view.leaseText) : null,
-              status && status.lastError ? h('div', { className: 'dssync-error' }, status.lastError.message + (status.retryCount > 0 ? ' · 已重试 ' + status.retryCount + ' 次' : '')) : null,
+              view.lastError ? h('div', {
+                className: 'dssync-round-error',
+                title: view.lastError.message || view.lastError.title,
+              },
+                h('b', null, view.lastError.title),
+                view.lastError.retryCount > 0
+                  ? h('span', null, ' · 已重试 ' + view.lastError.retryCount + ' 次')
+                  : null) : null,
               h('div', { className: 'dssync-foot' },
                 h('span', null, view.footerText),
                 h('span', { className: 'spacer' }),
