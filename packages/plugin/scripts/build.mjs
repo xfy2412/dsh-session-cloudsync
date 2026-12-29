@@ -54,7 +54,9 @@ function compile(file, transformImports) {
 
 /** 把相对说明符里的 `.ts` 改成 `.js`。 */
 function localJs(text) {
-  return text.replace(/(from\s+['"])(\.\.?\/[^'"]+)\.ts(['"])/g, '$1$2.js$3')
+  return text
+    .replace(/(from\s+['"])(\.\.?\/[^'"]+)\.ts(['"])/g, '$1$2.js$3')
+    .replace(/(import\s*\(\s*['"])(\.\.?\/[^'"]+)\.ts(['"]\s*\))/g, '$1$2.js$3')
 }
 
 rmSync(outputDir, { recursive: true, force: true })

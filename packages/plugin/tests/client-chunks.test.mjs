@@ -27,11 +27,11 @@ function registrations() {
   return { ...found, files }
 }
 
-test('客户端分块：入口 deps 覆盖全部同目录分块，每个分块单独登记且不依赖旧宿主没有的同步 require', () => {
+test('客户端分块：入口只预登记闸门分块，每个分块单独登记且不依赖旧宿主没有的同步 require', () => {
   const { entry, chunks, files } = registrations()
   assert.ok(entry)
   const chunkFiles = files.filter(name => name !== 'index.js')
-  assert.deepEqual([...entry.deps].sort(), chunkFiles.map(name => `./${name}`).sort())
+  assert.deepEqual([...entry.deps].sort(), ['./client.gate.js'])
   assert.deepEqual([...chunks.keys()].sort(), chunkFiles)
   for (const [file, config] of chunks) {
     assert.equal(config.id, 'dsh-session-cloudsync')

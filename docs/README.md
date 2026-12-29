@@ -29,13 +29,13 @@
 
 ## 计划
 
-- [0.1.x 计划](plans/0.1.x/README.md)：兼容增量：请求瘦身、会话变更发现、批量 manifest、增量前缀校验。
+- [0.1.x 计划](plans/0.1.x/README.md)：兼容增量：0.1.9 插件侧已实现待发布；后续服务端变更发现、批量 manifest、链校验与 0.1.10 接入。
 - [0.2.0 计划](plans/0.2.0/README.md)：盒子、keybox、独立附件索引与 workspace 语义切换。
 - [实施顺序](plans/IMPLEMENTATION-ORDER.md)：0.1.x → 0.2.0 的阶段、依赖和门禁。
 - [0.1.x 请求基线](plans/0.1.x/BASELINE-2026-12-19.md)：单设备全量同步的 WAF 日志实测记录（脱敏）。
 - [读接口接入记录](plans/0.1.x/READ-API-ADOPTION.md)：summary/batches 长期未接入的原因、首个修复与教训。
 - [服务端一次性 flags 表](plans/0.1.x/SERVER-FLAGS.md)：0.1.7 预留的服务端动作标记与 0.2.0 迁移复用。
-- [会话状态重构](plans/0.2.0-STATE-REFACTOR.md)：随 plugin 0.1.9 的 plan/exec/resolution 分层、hold 与前端阶段聚合。
+- [会话状态重构](plans/0.2.0-STATE-REFACTOR.md)：已随 plugin 0.1.9 实现的 plan/exec/resolution 分层、hold 与前端阶段聚合。
 - [ROADMAP](plans/ROADMAP.md)：当前阶段与后续优先级。
 - [BUG-HISTORY](plans/BUG-HISTORY.md)：疑难 bug 的现象、根因、修复提交与回归历史。
 - [DECISIONS](plans/DECISIONS.md)：已拍板的取舍记录。

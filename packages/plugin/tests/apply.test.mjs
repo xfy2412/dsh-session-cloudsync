@@ -5,6 +5,9 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { apply } from '../src/index.ts'
 
+// 这些接线测试覆盖受支持的 DSH；兼容性矩阵由 compat.test.mjs 单独覆盖。
+process.env.DSH_VERSION = '0.2.2-rc.1'
+
 /** 按路径找路由；避免新增路由时所有测试下标集体错位。 */
 function route(connection, path) {
   const found = connection.routes.find((item) => item.path === path)
@@ -63,7 +66,7 @@ function fakeConnection() {
 test('应用接线：未配置时仍注册状态/设置/手动同步路由', async () => {
   const connection = fakeConnection()
   const { ctx, listeners } = fakeContext(connection)
-  apply(ctx, {
+  await apply(ctx, {
     enabled: true,
     serverUrl: '',
     token: '',
@@ -81,6 +84,7 @@ test('应用接线：未配置时仍注册状态/设置/手动同步路由', asy
   assert.deepEqual(decision, { kind: 'enter' })
 
   assert.deepEqual(connection.routes.map((item) => item.path), [
+    '/api/session-cloudsync/compatibility',
     '/api/session-cloudsync/status',
     '/api/session-cloudsync/session-status',
     '/api/session-cloudsync/perf',
@@ -132,7 +136,7 @@ test('应用接线：未配置时仍注册状态/设置/手动同步路由', asy
 test('应用接线：status 暴露自调度 nextRunAt', async () => {
   const connection = fakeConnection()
   const { ctx } = fakeContext(connection)
-  apply(ctx, {
+  await apply(ctx, {
     enabled: true,
     serverUrl: 'http://127.0.0.1:8787',
     token: 'token',
@@ -164,7 +168,7 @@ test('应用接线：恢复的 blocked 会话在 agent/pre-step 被拒绝', asyn
       'blocked-session': { id: 'blocked-session', createdAt: 10, version: 4 },
     },
   })
-  apply(ctx, {
+  await apply(ctx, {
     enabled: true,
     serverUrl: '',
     token: '',
@@ -200,7 +204,7 @@ test('应用接线：Schemastery volatile 引用按 .get() 读取', async () => 
   const connection = fakeConnection()
   const { ctx } = fakeContext(connection)
   const ref = (value) => ({ get: () => value })
-  apply(ctx, {
+  await apply(ctx, {
     enabled: true,
     serverUrl: ref('http://127.0.0.1:8787'),
     token: ref('token-value'),
@@ -230,7 +234,7 @@ test('应用接线：volatile 引用原地更新后 setup/status 立即读到新
   const { ctx } = fakeContext(connection)
   const values = { serverUrl: '', sync: [] }
   const ref = (read) => ({ get: read })
-  apply(ctx, {
+  await apply(ctx, {
     enabled: true,
     serverUrl: ref(() => values.serverUrl),
     token: 'token-value',
@@ -259,7 +263,7 @@ test('应用接线：volatile 引用原地更新后 setup/status 立即读到新
 test('应用接线：设置信息不回传 token/passphrase', async () => {
   const connection = fakeConnection()
   const { ctx } = fakeContext(connection)
-  apply(ctx, {
+  await apply(ctx, {
     enabled: true,
     serverUrl: 'http://127.0.0.1:8787',
     token: 'secret-token',
@@ -314,7 +318,7 @@ test('应用接线：workspaces 汇总工作区、根会话与子代理计数', 
       create: async () => { throw new Error('不应创建工作区') },
     },
   })
-  apply(ctx, {
+  await apply(ctx, {
     enabled: true,
     serverUrl: '',
     token: '',
@@ -356,7 +360,7 @@ test('应用接线：token/passphrase 优先取 DSH 凭据库', async () => {
       },
     },
   })
-  apply(ctx, {
+  await apply(ctx, {
     enabled: true,
     serverUrl: 'http://127.0.0.1:1',
     token: '',
@@ -381,9 +385,32 @@ test('应用接线：token/passphrase 优先取 DSH 凭据库', async () => {
   assert.equal(JSON.stringify(body).includes('credential-pass'), false)
 })
 
-test('应用接线：禁用时不注册任何路由', () => {
+test('应用接线：DSH 版本过低时只保留兼容性接口，不初始化业务', async () => {
+  const previous = process.env.DSH_VERSION
+  process.env.DSH_VERSION = '0.1.0'
+  try {
+    const connection = fakeConnection()
+    const { ctx, listeners } = fakeContext(connection)
+    await apply(ctx, { enabled: true, serverUrl: '', token: '', passphrase: '', autoSync: false })
+
+    assert.deepEqual(connection.routes.map((item) => item.path), ['/api/session-cloudsync/compatibility'])
+    assert.equal(listeners.size, 0)
+    const response = await route(connection, '/api/session-cloudsync/compatibility')
+      .fetch(new Request('http://host/api/session-cloudsync/compatibility'))
+    const body = await response.json()
+    assert.equal(body.ok, true)
+    assert.equal(body.value.compatible, false)
+    assert.equal(body.value.reason, 'below-minimum')
+    assert.equal(body.value.dshVersion, '0.1.0')
+  } finally {
+    if (previous === undefined) delete process.env.DSH_VERSION
+    else process.env.DSH_VERSION = previous
+  }
+})
+
+test('应用接线：禁用时不注册任何路由', async () => {
   const connection = fakeConnection()
   const { ctx } = fakeContext(connection)
-  apply(ctx, { enabled: false, serverUrl: 'http://127.0.0.1:8787', token: 't', passphrase: 'p' })
+  await apply(ctx, { enabled: false, serverUrl: 'http://127.0.0.1:8787', token: 't', passphrase: 'p' })
   assert.deepEqual(connection.routes, [])
 })

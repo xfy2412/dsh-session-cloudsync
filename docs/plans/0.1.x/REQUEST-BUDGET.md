@@ -1,6 +1,6 @@
 # 0.1.x 请求瘦身、变更发现与批量聚合
 
-> 状态：设计稿，2026-12-19。尚未实现。
+> 状态：设计稿，2026-12-19；2026-12-29 文档刷新：P1 读接口接入、批量 header 读取、receipt v2、`remoteAttachmentCount` 快速路径与请求观测已实现并随 0.1.9 待发布；服务端 P2–P4 与 P5 候选尚未实现。
 > 范围：保持 `/v2`、`PROTOCOL_VERSION = 3` 和旧客户端兼容的增量改动。本文的“changes”是新增的会话变更发现能力，不是设备 API `/v3`；capability 名实现时冻结，暂称 `session-changes`。
 > 关联：[INCREMENTAL-VERIFY](INCREMENTAL-VERIFY.md)、[0.2.0 请求预算增量](../0.2.0/REQUEST-BUDGET.md)、[PROTOCOL](../../architecture/PROTOCOL.md)。
 

@@ -8,8 +8,9 @@
  * @module dsh-session-cloudsync/device-info
  */
 import { arch, platform, release } from 'node:os'
-import { readFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { detectDshVersion } from './compat.ts'
+
+export { detectDshVersion } from './compat.ts'
 
 /** 服务端为本机分配的设备身份；`name` 已按配置优先、服务端 label 兜底。 */
 export interface DeviceIdentity {
@@ -102,54 +103,6 @@ export const DEFAULT_TOOLCHAIN_COMMANDS = [
 
 /** 当前插件验证与写入的 DSH 会话格式代际。 */
 export const DSH_SESSION_FORMAT_VERSION = 4
-
-/**
- * 读取当前 DSH 版本。
- *
- * DSH 没有给插件暴露版本服务；官方 `getDshRuntimeVersion()` 也是读运行包的
- * `package.json`。这里按同样思路：DSH_VERSION 环境变量优先，其次从运行入口
- * （`process.argv[1]`，如 `…/@deepseek-ai/dsh/lib/bin.js`）向上找名为
- * `@deepseek-ai/dsh` 的 package.json。读不到时返回 `unknown`。
- *
- * @param argv - 进程参数，默认 `process.argv`；测试可注入。
- * @param env - 环境变量，默认 `process.env`；测试可注入。
- * @returns 版本号或 `unknown`。
- */
-export function detectDshVersion(
-  argv: readonly string[] = process.argv,
-  env: NodeJS.ProcessEnv = process.env,
-): string {
-  const fromEnv = env.DSH_VERSION?.trim()
-  if (fromEnv !== undefined && fromEnv !== '') return fromEnv
-  const entry = argv[1]
-  if (entry === undefined || entry === '') return 'unknown'
-  let directory = dirname(resolve(entry))
-  for (let depth = 0; depth < 4; depth += 1) {
-    const manifest = readManifest(join(directory, 'package.json'))
-    if (manifest !== undefined && manifest.name === '@deepseek-ai/dsh'
-      && typeof manifest.version === 'string' && manifest.version !== '') {
-      return manifest.version
-    }
-    const parent = dirname(directory)
-    if (parent === directory) break
-    directory = parent
-  }
-  return 'unknown'
-}
-
-/**
- * 读一个 package.json 的 name/version。
- * @param path - 文件路径。
- * @returns 字段对象；读不到或解析失败时 undefined。
- */
-function readManifest(path: string): { readonly name?: unknown; readonly version?: unknown } | undefined {
-  try {
-    const parsed = JSON.parse(readFileSync(path, 'utf8'))
-    return parsed !== null && typeof parsed === 'object' ? parsed : undefined
-  } catch {
-    return undefined
-  }
-}
 
 const TOOLCHAIN_TTL_MS = 10 * 60 * 1000
 const TOOLCHAIN_TRANSIENT_RETRY_MS = 30 * 1000

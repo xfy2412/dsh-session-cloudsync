@@ -96,6 +96,19 @@ test('客户端 openSession guard：拦冷危险会话、放行 live/安全/未�
     document,
     fetch: async (url) => {
       const path = String(url)
+      if (path.endsWith('/compatibility')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            value: {
+              schemaVersion: 1, compatible: true, reason: 'ok', pluginVersion: '0.1.8',
+              dshVersion: '0.2.2-rc.1', supportedRange: '>=0.2.1-rc.1 <0.4.0-0',
+            },
+          }),
+        }
+      }
       if (path.endsWith('/status')) {
         // 直接返回同一个对象，测试改 status.deviceLease 时客户端能看到。
         return { ok: true, status: 200, json: async () => ({ ok: true, value: status }) }

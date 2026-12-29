@@ -9,21 +9,7 @@
 window.__ModuleLoader__.load({
   id: 'dsh-session-cloudsync',
   deps: [
-    './client.runtime.js',
-    './client.helpers.js',
-    './client.styles.js',
-    './client.session-state.js',
-    './client.model.js',
-    './client.ui.js',
-    './client.workspace.js',
-    './client.settings-panels.js',
-    './client.settings.js',
-    './client.onboarding.js',
-    './client.detail.js',
-    './client.bubble-view.js',
-    './client.bubble.js',
-    './client.bar.js',
-    './client.notes.js',
+    './client.gate.js',
   ],
   factory: function (require) {
     // 分块按拓扑序组装；新宿主由 deps 预登记，旧宿主由 require.async 按需下载。
@@ -517,13 +503,46 @@ window.__ModuleLoader__.load({
 
     }
 
+    function compatibility() {
+      return fetch('/api/session-cloudsync/compatibility', {
+        credentials: 'same-origin',
+        headers: { accept: 'application/json' },
+      }).then(function (response) {
+        if (!response.ok) throw new Error('HTTP ' + response.status)
+        return response.json()
+      }).then(function (body) {
+        if (!body || body.ok !== true || !body.value || typeof body.value.compatible !== 'boolean') {
+          throw new Error('兼容性状态格式不正确')
+        }
+        return body.value
+      }).catch(function () {
+        return {
+          schemaVersion: 1,
+          compatible: false,
+          reason: 'unknown',
+          pluginVersion: 'unknown',
+          dshVersion: null,
+          supportedRange: null,
+        }
+      })
+    }
+
+    function showGate(ctx, status) {
+      return require.async('./client.gate.js').then(function (chunk) {
+        chunk.create({}).show(ctx, status)
+      })
+    }
+
     function apply(ctx) {
-      return Promise.all(ORDER.map(function (name) {
-        return require.async(CHUNKS[name])
-      })).then(function (list) {
-        var loaded = {}
-        ORDER.forEach(function (name, index) { loaded[name] = list[index] })
-        run(ctx, compose(loaded))
+      return compatibility().then(function (status) {
+        if (status.compatible !== true) return showGate(ctx, status)
+        return Promise.all(ORDER.map(function (name) {
+          return require.async(CHUNKS[name])
+        })).then(function (list) {
+          var loaded = {}
+          ORDER.forEach(function (name, index) { loaded[name] = list[index] })
+          run(ctx, compose(loaded))
+        })
       })
     }
 
