@@ -422,7 +422,7 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('shell.bottom', function* () {
           yield ctx.slots.register({
             name: 'shell.bottom', id: 'session-cloudsync-bar', order: 40,
-            inject: function () { return { model: model } },
+            inject: function () { return { model: model, openSettings: openSettings } },
           }, SessionSyncBar)
         })
       } catch (error) {

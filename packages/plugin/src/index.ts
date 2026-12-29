@@ -2798,7 +2798,9 @@ export function apply(ctx: Context, config: Config): void {
     refreshConfig()
     await refreshBindings()
     if (!enabled) {
-      return await writeUploadList(sessionId, false)
+      const saved = await writeUploadList(sessionId, false)
+      if (saved) planMemo = undefined
+      return saved
         ? { status: 'done', enabled: false }
         : { status: 'error', message: '设置不可写（缺少 dsh-settings）' }
     }
@@ -2833,8 +2835,11 @@ export function apply(ctx: Context, config: Config): void {
       await bindWorkspaceFile(bindingsDir, bindKey, workspace.path, workspace.title)
       await refreshBindings()
       labelsIdentity = undefined
+      planMemo = undefined
     }
-    return await writeUploadList(sessionId, true)
+    const saved = await writeUploadList(sessionId, true)
+    if (saved) planMemo = undefined
+    return saved
       ? { status: 'done', enabled: true, key: bindKey }
       : { status: 'error', message: '设置不可写（缺少 dsh-settings）' }
   }

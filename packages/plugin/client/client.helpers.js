@@ -339,6 +339,80 @@ window.__ModuleLoader__.load({
         }
 
         /**
+         * 底栏状态：配置/连接态只读统一快照，会话差异只读既有 session-status 结果。
+         * @param state - 共享模型快照。
+         * @param sessionId - 当前会话 id。
+         * @param viewState - 当前会话 /session-status 请求状态。
+         * @returns 底栏阶段、文案、tooltip 与建议动作。
+         */
+        function sessionBarStateOf(state, sessionId, viewState) {
+          var setup = state && state.setup ? state.setup : null
+          if (setup === null) {
+            return { mode: 'loading', label: '同步状态读取中…', title: '正在读取同步状态', action: null }
+          }
+          if (setup.configured !== true) {
+            return {
+              mode: 'unconfigured',
+              label: '同步未配置',
+              title: setup.reason ? String(setup.reason) : '服务端地址、设备 token 或同步口令未配置完整',
+              action: 'settings',
+            }
+          }
+          var current = viewState && viewState.sessionId === sessionId
+            ? viewState
+            : { sessionId: sessionId, loading: true, value: null, error: null }
+          if (current.error !== null && current.error !== undefined) {
+            var error = current.error
+            var lastError = state && state.status && state.status.lastError ? state.status.lastError : null
+            var kind = typeof error.code === 'string' && error.code !== ''
+              ? error.code
+              : lastError && typeof lastError.kind === 'string' ? lastError.kind : 'unknown'
+            var title = typeof error.message === 'string' && error.message !== ''
+              ? error.message
+              : lastError && typeof lastError.message === 'string' ? lastError.message : conditionTitleOf(kind)
+            var opensSettings = kind === 'config' || kind === 'auth' || kind === 'forbidden'
+            return {
+              mode: 'error',
+              label: conditionTitleOf(kind),
+              title: title,
+              action: opensSettings ? 'settings' : 'retry',
+              errorKind: kind,
+            }
+          }
+          if (current.loading === true && (current.value === null || current.value === undefined)) {
+            return { mode: 'loading', label: '同步状态读取中…', title: '正在读取当前会话的同步状态', action: null }
+          }
+          if (current.value === null || current.value === undefined) {
+            var session = findSession(state && state.status ? state.status : null, sessionId)
+            if (session && session.resolution === 'resolution.local-only') {
+              return {
+                mode: 'local-only',
+                label: '仅本地',
+                title: '该会话已选择仅本地继续；可在详情中恢复同步',
+                action: 'detail',
+              }
+            }
+            return { mode: 'not-in-scope', label: '未纳入上传', title: '会话未纳入上传范围', action: 'scope' }
+          }
+          return { mode: 'ready', label: '', title: '', action: null }
+        }
+
+        /**
+         * 乐观开关是否已被刷新到的会话视图确认。
+         * 关闭上传后会话会从规划里消失（view 为空），这同样算确认成功；
+         * 打开上传后必须等到明确 upload=true 的视图。
+         * @param previous - 当前乐观目标 {sessionId, upload}。
+         * @param sessionId - 正在刷新的会话 id。
+         * @param value - /session-status 返回的视图或 undefined。
+         * @returns 是否可以清除乐观目标。
+         */
+        function scopeOptimisticSettled(previous, sessionId, value) {
+          if (previous === null || previous === undefined || previous.sessionId !== sessionId) return false
+          if (previous.upload === false) return value === null || value === undefined || value.upload !== true
+          return value !== null && value !== undefined && value.upload === true
+        }
+
+        /**
          * 从三层状态与会话条件推导诊断；分类只读结构化字段，不匹配 message。
          * @returns 条件对象，或 null。
          */
@@ -690,6 +764,8 @@ window.__ModuleLoader__.load({
           conditionTitleOf: conditionTitleOf,
           conditionExplainOf: conditionExplainOf,
           conditionOf: conditionOf,
+          sessionBarStateOf: sessionBarStateOf,
+          scopeOptimisticSettled: scopeOptimisticSettled,
           leaseErrorText: leaseErrorText,
           shortDisplaySessionId: shortDisplaySessionId,
           displaySessionTitle: displaySessionTitle,
