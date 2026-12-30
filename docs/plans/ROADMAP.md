@@ -1,18 +1,18 @@
 # 当前状态与路线图
 
-> 当前真值：2026-12-29。本文只区分已发布、代码已实现待发布、未实现计划和暂缓/非目标。
+> 当前真值：2026-12-30。本文只区分已发布、未实现计划和暂缓/非目标。
 > 不再把历史工作分解编号当作当前能力、版本或验收口径。
 
 ## 1. 当前版本
 
-- 已发布插件：`0.1.8`
+- 已发布插件：`0.1.9`
 - 已发布服务端：`0.1.6`
-- 当前开发目标：插件 `0.1.9`；后续为服务端 `0.1.7`、插件 `0.1.10`、`0.2.0`。
+- 当前开发目标：服务端 `0.1.7`；后续为插件 `0.1.10`、`0.2.0`。
 - 发布边界：
-  - 插件 `0.1.9` 包含全部插件侧工作，在 server `0.1.6` 上验收；
+  - 插件 `0.1.9` 已发布，包含全部插件侧工作，已在 server `0.1.6` 上完成验证；
   - 服务端 `0.1.7` 只提供兼容增量 API；
   - 插件 `0.1.10` 只消费必须依赖 server `0.1.7` API 的能力；
-  - `0.2.0` 只做必须依赖盒子/keybox/独立附件索引等破坏性新机制的切换。
+  - `0.2.0` 做盒子/keybox/独立附件索引等破坏性机制切换，并与 DSH 0.4 接入一起实现兼容代门控。
 
 ## 2. 已实现能力
 
@@ -27,7 +27,7 @@
 | 附件 | 端到端加密附件同步、批次索引、拉取前补齐、「检查附件」修复、历史 `no-index` 附件补传与附件面板 |
 | 服务端 | 自部署服务端、设备 token、blob/manifest/租约、墓碑、会话快照、批量 blob、zstd、配额、管理员初始化与管理台；设备 API v2-only（`PROTOCOL_VERSION=3`） |
 
-### 代码已实现，待随插件 0.1.9 发布
+### 已随插件 0.1.9 发布
 
 **同步请求与增量校验**
 
@@ -73,11 +73,6 @@
 
 ## 3. 未实现 / 计划
 
-### 插件 0.1.9 发布验收（待完成）
-
-- 在 server `0.1.6` 上跑通读接口、状态分层、hold/composer 与恢复流程；
-- 通过后更新版本号、完成发布流程；功能代码已完成，待发布验收。
-
 ### 服务端 0.1.7（计划中，兼容增量 API）
 
 - 通用 `flags(key, value, updated_at)` 表，供 0.2.0 迁移阶段标记；不做旧子代理树字段自动回填；
@@ -110,15 +105,14 @@
 - 附件内容损坏修复与分片；
 - 服务端解密预览（需允许服务器解密，当前未实现）；
 - 停止旧客户端或升级旧插件：0.1.x 不做；0.2.0 按已定的 `/v3` 硬边界执行；
-- 公共多租户公益服：不在当前仓库范围，独立部署只共享插件对接协议；同一协议内需要并存多个插件/DSH 世代的服务端（公益服是可能场景）的能力上报与逐会话格式门控见 [跨版本会话兼容](SESSION-FORMAT-COMPATIBILITY.md)，可在 0.1.7 服务端先做兼容增量；这不改变 0.2.0 服务端只使用 `/v3` 的决定。
+- 公共多租户公益服：不在当前仓库范围，独立部署只共享插件对接协议；同一协议内需要并存多个插件/DSH 世代的服务端（公益服是可能场景）的能力上报与逐会话格式门控见 [跨版本会话兼容](../dsh/SESSION-FORMAT-COMPATIBILITY.md)。该能力与 DSH 0.4 接入绑定在 0.2.0 实现，不进入 0.1.x，也不改变 0.2.0 服务端只使用 `/v3` 的决定。
 
 ## 4. 当前优先级
 
-1. 完成插件 `0.1.9` 发布验收并发布（功能代码已完成，待发布验收）；
-2. 实施服务端 `0.1.7` 的兼容增量 API；
-3. 由插件 `0.1.10` 只接入必须依赖这些 API 的能力；
-4. 按 [0.2.0 计划](0.2.0/README.md) 做盒子/keybox/附件索引切换；
-5. 暂缓项按实测和需求单独排期。
+1. 实施服务端 `0.1.7` 的兼容增量 API；
+2. 由插件 `0.1.10` 只接入必须依赖这些 API 的能力；
+3. 按 [0.2.0 计划](0.2.0/README.md) 做盒子/keybox/附件索引切换，并接入 DSH 0.4 与兼容代门控；
+4. 暂缓项按实测和需求单独排期。
 
 ## 5. 历史编号对照（查旧资料和代码注释用）
 
@@ -170,8 +164,8 @@
 
 ### 5.5 会话恢复批次 A/B
 
-- **批次 A**：0.1.x 会话救援批次 A1–A8，修复真实用户撞到的分叉/附件问题，已随插件 0.1.8 发布；见 [SESSION-RECOVERY-BATCH-A.md](../plans/SESSION-RECOVERY-BATCH-A.md)。
-- **批次 B**：与 A 同晚写下的原“0.2.0 会话状态重构”计划，使用 `SessionRelation` + `SessionExecution` 两维模型，没有单独实施；现已提前为随插件 0.1.9 的现行三层重构（`plan.*` / `exec.*` / `resolution.*`）。原文归档在 [legacy/plans/0.2.0-STATE-REFACTOR.md](../legacy/plans/0.2.0-STATE-REFACTOR.md)，现行设计见 [0.2.0-STATE-REFACTOR.md](0.2.0-STATE-REFACTOR.md)。
+- **批次 A**：0.1.x 会话救援批次 A1–A8，修复真实用户撞到的分叉/附件问题，已随插件 0.1.8 发布；见 [会话恢复批次 A](../records/0.1.x/SESSION-RECOVERY-BATCH-A.md)。
+- **批次 B**：与 A 同晚写下的原“0.2.0 会话状态重构”计划，使用 `SessionRelation` + `SessionExecution` 两维模型，没有单独实施；现已提前为已随插件 0.1.9 发布的现行三层重构（`plan.*` / `exec.*` / `resolution.*`）。原文归档在 [legacy/plans/0.2.0-STATE-REFACTOR.md](../legacy/plans/0.2.0-STATE-REFACTOR.md)，现行设计见 [会话状态分层与重构](../architecture/SESSION-STATE.md)。
 
 ## 6. 文档地图
 
@@ -183,20 +177,20 @@
 - [RECONCILE.md](../sync/RECONCILE.md)：会话身份、raw 前缀校验、默认不选的根会话白名单与冲突/忽略流程。
 - [CWD.md](../architecture/CWD.md)：header canonical、事件 raw、接收端 cwd 修正。
 - [0.1.x 计划](0.1.x/README.md)：请求瘦身、会话变更发现、批量 manifest 与增量前缀校验（兼容 v2）。
-- [READ-API-ADOPTION.md](0.1.x/READ-API-ADOPTION.md)：读接口接入、receipt v2 与热态验证记录。
+- [READ-API-ADOPTION.md](../records/0.1.x/READ-API-ADOPTION.md)：读接口接入、receipt v2 与热态验证记录。
 - [INCREMENTAL-VERIFY.md](0.1.x/INCREMENTAL-VERIFY.md)：receipt v2 与增量前缀校验设计。
 - [SERVER-FLAGS.md](0.1.x/SERVER-FLAGS.md)：一次性服务端动作标记与 0.2.0 迁移复用。
-- [会话状态分层与重构](0.2.0-STATE-REFACTOR.md)：随插件 0.1.9 发布的 plan/exec/resolution 分层、hold 与前端阶段聚合。
+- [会话状态分层与重构](../architecture/SESSION-STATE.md)：随插件 0.1.9 发布的 plan/exec/resolution 分层、hold 与前端阶段聚合。
 - [0.2.0 计划](0.2.0/README.md)：账号盒子、keybox/迁移、独立附件索引与 workspace/Vault 语义切换。
 - [实施顺序](IMPLEMENTATION-ORDER.md)：0.1.x → 0.2.0 的阶段、依赖和门禁。
-- [ATTACHMENT-SYNC-DESIGN.md](ATTACHMENT-SYNC-DESIGN.md)：附件同步、索引与修复设计。
-- [SESSION-BAR-ATTACHMENT-BACKFILL.md](SESSION-BAR-ATTACHMENT-BACKFILL.md)：会话底栏、附件面板与历史附件索引补传。
-- [SESSION-RECOVERY-BATCH-A.md](SESSION-RECOVERY-BATCH-A.md)：恢复接受远端、仅本地继续、统一详情卡片与本地附件预检。
+- [ATTACHMENT-SYNC.md](../architecture/ATTACHMENT-SYNC.md)：附件同步、索引与修复设计。
+- [SESSION-BAR.md](../architecture/SESSION-BAR.md)：会话底栏、附件面板与历史附件索引补传。
+- [会话恢复批次 A](../records/0.1.x/SESSION-RECOVERY-BATCH-A.md)：恢复接受远端、仅本地继续、统一详情卡片与本地附件预检。
 - [会话恢复批次 B（历史原文）](../legacy/plans/0.2.0-STATE-REFACTOR.md)：2026-12-13 的 `SessionRelation` + `SessionExecution` 两维模型；已被“会话状态分层与重构”取代。
-- [GLOSSARY.md](../guides/GLOSSARY.md)：术语表。
-- [BUG-HISTORY.md](BUG-HISTORY.md)：难发现的同步/状态 bug 历史、根因与回归记录。
+- [GLOSSARY.md](../reference/GLOSSARY.md)：术语表。
+- [BUG-HISTORY.md](../records/BUG-HISTORY.md)：难发现的同步/状态 bug 历史、根因与回归记录。
 - [OPERATIONS.md](../guides/OPERATIONS.md)：使用、排障与已知限制。
-- [USAGE-AGREEMENT.md](../guides/USAGE-AGREEMENT.md)：使用协议与风险告知。
-- [DECISIONS.md](DECISIONS.md)：关键决策记录。
-- [0.1.x 请求基线](0.1.x/BASELINE-2026-12-19.md)：单设备全量同步的 WAF 访问日志基线（脱敏）。
+- [USAGE-AGREEMENT.md](../reference/USAGE-AGREEMENT.md)：使用协议与风险告知。
+- [DECISIONS.md](../reference/DECISIONS.md)：关键决策记录。
+- [0.1.x 请求基线](../records/0.1.x/BASELINE-2026-12-19.md)：单设备全量同步的 WAF 访问日志基线（脱敏）。
 - [legacy 文档](../legacy/README.md)：已归档的历史设计、旧编号和旧结论。

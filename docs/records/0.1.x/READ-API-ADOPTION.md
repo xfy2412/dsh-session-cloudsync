@@ -1,7 +1,7 @@
 # 读接口接入与同步请求优化记录（2026-12-20）
 
-> 状态：P1 的读接口接入、header 批量读取、receipt v2、尾部批次读取和 `remoteAttachmentCount` 快速路径已实现；`/chain` 全量校验与 P2–P4 服务端能力仍待后续版本。
-> 相关计划：[请求预算](REQUEST-BUDGET.md)、[增量校验](INCREMENTAL-VERIFY.md)、[实施顺序](../IMPLEMENTATION-ORDER.md)。
+> 状态：P1 的读接口接入、header 批量读取、receipt v2、尾部批次读取和 `remoteAttachmentCount` 快速路径已随 plugin 0.1.9 发布；`/chain` 全量校验与 P2–P4 服务端能力仍待后续版本。
+> 相关计划：[请求预算](../../plans/0.1.x/REQUEST-BUDGET.md)、[增量校验](../../plans/0.1.x/INCREMENTAL-VERIFY.md)、[实施顺序](../../plans/IMPLEMENTATION-ORDER.md)。
 
 ## 结论
 
@@ -67,7 +67,7 @@ inventory 为 `undefined` 时也会误清空 `remoteMetaCache`，导致状态查
 ### receipt v2 与按需尾部读取
 
 - receipt v2 保存 `verifiedThroughSeq`、`verifiedThroughBatchIndex`、
-  `remoteBatchCount`，详见 [INCREMENTAL-VERIFY](INCREMENTAL-VERIFY.md)；
+  `remoteBatchCount`，详见 [INCREMENTAL-VERIFY](../../plans/0.1.x/INCREMENTAL-VERIFY.md)；
 - 有可信 receipt v2 时，用 `/summary` + 从已验证帧开始的 `/batches` 尾部页
   构建远端视图，不再拉完整 manifest；
 - 远端 head 和批次数量不变时跳过前缀校验；远端只追加或替换尾帧时，校验从
@@ -106,7 +106,7 @@ header 补读，不改变工作区归属。
 不能自行解密，新增客户端写接口也不划算。当前测试环境已手工完成；其他环境里
 活跃旧会话在下一次真实 append 时自然补齐，静止旧会话继续走 header 补读回退，
 直到 0.2.0 盒子机制取代这些服务端树字段。server 0.1.7 只预留通用
-[flags 表](SERVER-FLAGS.md) 供 0.2.0 迁移阶段记录完成标记，不绑定旧子代理回填。
+[flags 表](../../plans/0.1.x/SERVER-FLAGS.md) 供 0.2.0 迁移阶段记录完成标记，不绑定旧子代理回填。
 
 ## 实测
 
@@ -208,7 +208,7 @@ receipt、元数据或附件计数缓存”的完全冷启动是另一种口径�
 插件 `0.1.9` → 服务端 `0.1.7`（P2–P4）→ 插件 `0.1.10`。
 
 - 插件 0.1.9 包含全部插件侧工作：P1 读接口/receipt v2 请求优化，以及随同发布的
-  [会话状态分层与重构](../0.2.0-STATE-REFACTOR.md)（hold/composer/前端阶段聚合）；
+  [会话状态分层与重构](../../architecture/SESSION-STATE.md)（hold/composer/前端阶段聚合）；
   验收必须在 server 0.1.6 上通过，不依赖 server 0.1.7 API。
 - 服务端 0.1.7 提供 P2–P4 API（`/chain`、changes、批量 manifest）并保持旧插件兼容。
 - 插件 0.1.10 只保留必须消费 server 0.1.7 API 的能力；新接口全部做 capability

@@ -1,14 +1,14 @@
 # 0.1.x 会话恢复批次 A
 
 > 状态：实现完成，已随插件 0.1.8 发布（2026-12-14 实现，2026-12-15 发布）。目标是修复真实用户已经撞到的分叉/附件问题，
-> 不引入新的会话状态模型。状态模型重构见 [0.2.0-STATE-REFACTOR.md](0.2.0-STATE-REFACTOR.md)。
+> 不引入新的会话状态模型。状态模型重构见 [会话状态分层与重构](../../architecture/SESSION-STATE.md)。
 >
 > 约束：插件 Host 与 Client 由同一个包发布，版本必然一致；插件更新需要重启
 > DSH，旧内存状态不会保留。因此本批次**不保留旧客户端/旧状态兼容层**。
 >
 > 同晚还写了批次 B（当时文件就是 `0.2.0-STATE-REFACTOR.md`，`SessionRelation` +
 > `SessionExecution` 两维模型）；该版已被现行计划取代，原文归档在
-> [legacy/plans/0.2.0-STATE-REFACTOR.md](../legacy/plans/0.2.0-STATE-REFACTOR.md)。
+> [legacy/plans/0.2.0-STATE-REFACTOR.md](../../legacy/plans/0.2.0-STATE-REFACTOR.md)。
 
 ## A1. 恢复 diverged 的“接受远端”
 

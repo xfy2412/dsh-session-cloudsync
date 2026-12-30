@@ -1,6 +1,6 @@
 # 文档索引
 
-> 先看这里。文档按“架构 / 同步 / 界面 / 指南 / 计划 / 参考”分组；
+> 先看这里。文档按用途分组：架构 / DSH 兼容 / 同步 / 界面 / 指南 / 计划 / 记录 / 参考 / 历史归档；
 > 根目录 [README](../README.md) 只保留入口、安装与开发说明。
 
 ## 架构
@@ -11,6 +11,18 @@
 - [CWD](architecture/CWD.md)：工作区/cwd 的可移植性规则。
 - [AUDIT](architecture/AUDIT.md)：管理端与设备的审计日志。
 - [ERRORS](architecture/ERRORS.md)：客户端错误分类、展示与重试规则。
+- [SESSION-STATE](architecture/SESSION-STATE.md)：三层会话状态、hold/composer 与前端阶段聚合。
+- [SESSION-HISTORY](architecture/SESSION-HISTORY.md)：会话变更历史、工作热力与设备时间线。
+- [SESSION-LIFECYCLE](architecture/SESSION-LIFECYCLE.md)：会话存档、移除、重置与恢复。
+- [SESSION-BAR](architecture/SESSION-BAR.md)：会话底栏、附件面板与历史附件索引补传。
+- [ATTACHMENT-SYNC](architecture/ATTACHMENT-SYNC.md)：附件同步、索引与修复设计。
+- [ATTACHMENT-SYNC-API](architecture/ATTACHMENT-SYNC-API.md)：附件同步服务端 API 改动。
+
+## DSH 兼容
+
+- [跨版本会话兼容](dsh/SESSION-FORMAT-COMPATIBILITY.md)：同一协议内的客户端能力上报、逐会话兼容代门控与多日志表示设计。
+- [DSH formatVersion 升级史](dsh/SESSION-FORMAT-HISTORY.md)：历代日志格式升级原因、迁移处理与云同步生命周期影响。
+- [DSH 破坏性会话变更新增表](dsh/BREAKING-SESSION-CHANGES.md)：脚本从 DSH 标签生成的兼容代规则与证据表（自动生成，勿手工编辑）。
 
 ## 同步
 
@@ -29,24 +41,25 @@
 
 ## 计划
 
-- [0.1.x 计划](plans/0.1.x/README.md)：兼容增量：0.1.9 插件侧已实现待发布；后续服务端变更发现、批量 manifest、链校验与 0.1.10 接入。
-- [0.2.0 计划](plans/0.2.0/README.md)：盒子、keybox、独立附件索引与 workspace 语义切换。
-- [跨版本会话兼容](plans/SESSION-FORMAT-COMPATIBILITY.md)：同一协议内的客户端能力上报与逐会话格式门控；适用范围包括公益服与后续自部署版本，不改变 0.2.0 只用 `/v3` 的边界。
-- [DSH formatVersion 升级史](plans/DSH-SESSION-FORMAT-HISTORY.md)：历代日志格式升级原因、迁移处理与云同步生命周期影响（含移除 `formatVersion` 身份判定的依据）。
-- [DSH 破坏性会话变更新增表](plans/DSH-BREAKING-SESSION-CHANGES.md)：脚本从 DSH 标签生成的兼容代规则与证据表，包含同一 formatVersion 内已发生的必需事件、载荷、header 和语义边界。
-- [实施顺序](plans/IMPLEMENTATION-ORDER.md)：0.1.x → 0.2.0 的阶段、依赖和门禁。
-- [0.1.x 请求基线](plans/0.1.x/BASELINE-2026-12-19.md)：单设备全量同步的 WAF 日志实测记录（脱敏）。
-- [读接口接入记录](plans/0.1.x/READ-API-ADOPTION.md)：summary/batches 长期未接入的原因、首个修复与教训。
-- [服务端一次性 flags 表](plans/0.1.x/SERVER-FLAGS.md)：0.1.7 预留的服务端动作标记与 0.2.0 迁移复用。
-- [会话状态重构](plans/0.2.0-STATE-REFACTOR.md)：已随 plugin 0.1.9 实现的 plan/exec/resolution 分层、hold 与前端阶段聚合。
 - [ROADMAP](plans/ROADMAP.md)：当前阶段与后续优先级。
-- [BUG-HISTORY](plans/BUG-HISTORY.md)：疑难 bug 的现象、根因、修复提交与回归历史。
-- [DECISIONS](plans/DECISIONS.md)：已拍板的取舍记录。
+- [实施顺序](plans/IMPLEMENTATION-ORDER.md)：0.1.x → 0.2.0 的阶段、依赖和门禁。
+- [0.1.x 计划](plans/0.1.x/README.md)：兼容增量；后续服务端变更发现、批量 manifest、链校验与插件 0.1.10 接入。
+- [0.1.x 请求预算](plans/0.1.x/REQUEST-BUDGET.md)、[增量校验](plans/0.1.x/INCREMENTAL-VERIFY.md)、[服务端 flags 表](plans/0.1.x/SERVER-FLAGS.md)、[大文件拆分](plans/0.1.x/FILE-SPLIT.md)。
+- [0.2.0 计划](plans/0.2.0/README.md)：盒子、keybox、独立附件索引、DSH 0.4 支持与 workspace 语义切换。
+
+## 记录
+
+- [0.1.x 请求基线](records/0.1.x/BASELINE-2026-12-19.md)：单设备全量同步的 WAF 日志实测记录（脱敏）。
+- [读接口接入记录](records/0.1.x/READ-API-ADOPTION.md)：summary/batches 长期未接入的原因、首个修复与教训。
+- [三层会话状态与错误清理](records/0.1.x/STATE-ERROR-CLEANUP.md)：实现记录与持久化边界。
+- [会话恢复批次 A](records/0.1.x/SESSION-RECOVERY-BATCH-A.md)：0.1.x 会话救援与附件预检记录。
+- [BUG-HISTORY](records/BUG-HISTORY.md)：疑难 bug 的现象、根因、修复提交与回归历史。
 
 ## 参考
 
-- [GLOSSARY](guides/GLOSSARY.md)：术语。
-- [USAGE-AGREEMENT](guides/USAGE-AGREEMENT.md)：使用协议。
+- [GLOSSARY](reference/GLOSSARY.md)：术语。
+- [USAGE-AGREEMENT](reference/USAGE-AGREEMENT.md)：使用协议。
+- [DECISIONS](reference/DECISIONS.md)：已拍板的取舍记录。
 
 ## 历史归档
 

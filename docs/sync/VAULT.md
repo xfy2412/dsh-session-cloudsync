@@ -1,11 +1,11 @@
 # 加密附加数据层（Vault）与工作区映射
 
-> 状态：**V2–V3 已完成；V4 工具链与 L3 笔记已发布，压缩/保留策略暂缓**（2026-10-22 起草；2026-12-19 按插件 0.1.8 校正）。
+> 状态：**V2–V3 已完成；V4 工具链与 L3 笔记已发布，压缩/保留策略暂缓**（2026-10-22 起草；2026-12-30 按插件 0.1.9 校正）。
 > 本文件承接 [DESIGN.md](../architecture/DESIGN.md) 的 L2 设备台账 / L3 agent 笔记；M4 的单一
 > `workspacePath` 已由本文的工作区绑定替换。M4 的会话同步协议不变；Vault 是独立、可增量演进的旁路存储。
 > 会话内部的 cwd 处理另见 [CWD.md](../architecture/CWD.md)（raw 事件 + 接收端修正，不承诺跨平台 resume）；
-> 会话身份与启动对账流程见 [RECONCILE.md](RECONCILE.md)，术语见 [GLOSSARY.md](../guides/GLOSSARY.md)。
-> 使用协议见 [USAGE-AGREEMENT.md](../guides/USAGE-AGREEMENT.md)：只改 DSH 必需的 cwd 元数据，
+> 会话身份与启动对账流程见 [RECONCILE.md](RECONCILE.md)，术语见 [GLOSSARY.md](../reference/GLOSSARY.md)。
+> 使用协议见 [USAGE-AGREEMENT.md](../reference/USAGE-AGREEMENT.md)：只改 DSH 必需的 cwd 元数据，
 > 不改消息与工具调用。
 >
 > 服务端 0.1.0 起 Vault 路径为 `/v2/vault/*`，旧的 `/v1/vault/*` 已移除。
@@ -30,7 +30,7 @@ V3 的设备级插件匹配已实现；L3 笔记已发布，压缩/保留策略�
 
 - 会话事件本身（仍走现有 manifest + 批次 + 租约）；
 - 附件正文：已由会话同步通道实现（附件密文走 `kind=attachment` blob，按批次的索引与补齐见
-  [ATTACHMENT-SYNC-DESIGN.md](../plans/ATTACHMENT-SYNC-DESIGN.md)），不放进 Vault；
+  [ATTACHMENT-SYNC.md](../architecture/ATTACHMENT-SYNC.md)），不放进 Vault；
 - 工作区项目文件；
 - 服务端读取明文。Vault 默认全量 E2E，服务端只做 append 校验、存储与 cursor。
 
@@ -139,7 +139,7 @@ device/<deviceId>
     "profile": "web",
     "sessionFormatVersion": 4
   },
-  "plugins": [ { "name": "dsh-session-cloudsync", "version": "0.1.8" } ],
+"plugins": [ { "name": "dsh-session-cloudsync", "version": "0.1.9" } ],
   "lastSeenAt": 1790000000000
 }
 ```
@@ -577,7 +577,7 @@ GET    /v2/vault/stream/:writer?from=<seq>&limit=<n>
 - cursor 返回记录索引，不返回载荷；
 - 每记录上限 1 MiB，stream 总上限按配额；超限 `507`；
 - 删除用 tombstone 记录，旧记录不物理删除；GC 需要单独设计；
-- 服务端升级是增量的；插件当前为 0.1.8，但 0.x 不做历史数据迁移，不需要为旧客户端保留 Vault 兼容分支。
+- 服务端升级是增量的；插件当前为 0.1.9，但 0.x 不做历史数据迁移，不需要为旧客户端保留 Vault 兼容分支。
 
 ### 6.1 V0 记录封帧与链
 
@@ -716,7 +716,7 @@ base64url(HMAC-SHA256(vaultKey, "workspace|" + canonicalWorkspacePath)).slice(0,
 
 ## 10. 兼容性（0.x 不做迁移）
 
-- 插件当前为 0.1.8，但仍不考虑 0.x 历史数据迁移；没有旧客户端或旧 manifest 的兼容层；
+- 插件当前为 0.1.9，但仍不考虑 0.x 历史数据迁移；没有旧客户端或旧 manifest 的兼容层；
 - 不保留旧 manifest 的 cwd 兼容层或迁移提示；
 - V2 开发数据可以清空重拉；
 - 仍保留 Vault 记录 schema / `workspaceKey` 的**协议版本字段**，用于后续正常演进，

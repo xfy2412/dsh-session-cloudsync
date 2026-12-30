@@ -1,7 +1,7 @@
 # 会话底栏重构与附件补传设计
 
 > 状态：首版已实现（2026-11-22），待 GUI 回归。实现优先级见文末。
-> 关联：[ATTACHMENT-SYNC-DESIGN.md](ATTACHMENT-SYNC-DESIGN.md)、[ATTACHMENT-SYNC-SERVER-API.md](ATTACHMENT-SYNC-SERVER-API.md)、[ROADMAP.md](ROADMAP.md)。
+> 关联：[ATTACHMENT-SYNC.md](ATTACHMENT-SYNC.md)、[ATTACHMENT-SYNC-API.md](ATTACHMENT-SYNC-API.md)、[ROADMAP.md](../plans/ROADMAP.md)。
 >
 > 首版完成：底栏本地 seq/tail 改用官方 `eventSource/openTurn`；移除 2 秒
 > `/session-status` 定时器；附件面板按需查询；历史索引在下一次真实帧补传；

@@ -15,7 +15,7 @@
 
 给 DeepSeek Harness（DSH）的**会话云同步**：自部署服务端、端到端加密，多台设备共用同一份会话。
 
-> **状态：可用（插件 0.1.8，服务端 0.1.6）。** 整轮同步、单会话推送、底部会话状态条、上传范围开关、Vault
+> **状态：可用（插件 0.1.9，服务端 0.1.6）。** 整轮同步、单会话推送、底部会话状态条、上传范围开关、Vault
 > 设备台账与工作区映射、附件跨设备同步均可使用；附件同步需服务端 0.1.5+，已实测推送、拉取与修复，
 > 见 [ROADMAP](docs/plans/ROADMAP.md)。
 
@@ -149,7 +149,7 @@ pnpm dev:console          # 起 M0 控制台（127.0.0.1:3091，见 tests/m0/REA
 
 ## 文档
 
-- [docs/README.md](docs/README.md)：完整文档索引（架构 / 同步 / 界面 / 计划 / 指南 / 历史归档）。
+- [docs/README.md](docs/README.md)：完整文档索引（架构 / DSH 兼容 / 同步 / 界面 / 指南 / 计划 / 记录 / 参考 / 历史归档）。
 - [docs/guides/OPERATIONS.md](docs/guides/OPERATIONS.md)：界面与操作指引（主要界面、附件/笔记、状态处理）。
 - [docs/architecture/DESIGN.md](docs/architecture/DESIGN.md)：整体设计、拉取落地、写入路径与分叉处理。
 - [docs/architecture/PROTOCOL.md](docs/architecture/PROTOCOL.md)：设备 API 与插件本地接口。

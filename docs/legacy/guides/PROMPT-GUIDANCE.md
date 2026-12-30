@@ -8,7 +8,7 @@
 > 原文：
 > 目标：减少 agent 主动把会话 cwd 切到工作区外，降低 `nonPortable` 会话数量；
 > **不是**限制 agent 访问工作区外文件，也**不是**安全边界。
-> 相关：[CWD.md](../../architecture/CWD.md)、[RECONCILE.md](../../sync/RECONCILE.md)、[GLOSSARY.md](../../guides/GLOSSARY.md)；
+> 相关：[CWD.md](../../architecture/CWD.md)、[RECONCILE.md](../../sync/RECONCILE.md)、[GLOSSARY.md](../../reference/GLOSSARY.md)；
 > cwd 警告与修正的界面流程见 [OPERATIONS.md](../../guides/OPERATIONS.md)。
 
 ## 1. 为什么要提示

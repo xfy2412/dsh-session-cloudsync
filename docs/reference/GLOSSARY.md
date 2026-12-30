@@ -1,6 +1,6 @@
 # 术语表
 
-> 状态：约定文档（2026-10-21；2026-12-20 按插件 0.1.8 校正）。
+> 状态：约定文档（2026-10-21；2026-12-30 按插件 0.1.9 校正）。
 > 本文只解释词义，不是协议规范；冲突时以 [RECONCILE.md](../sync/RECONCILE.md)、
 > [CWD.md](../architecture/CWD.md)、[VAULT.md](../sync/VAULT.md)、[PROTOCOL.md](../architecture/PROTOCOL.md) 为准。
 
@@ -98,8 +98,8 @@ sessionId + createdAt + formatVersion
 | **default auto / 默认自动** | 已勾选根会话的普通同步不逐次确认，只有冲突/未映射/仅本地才提示 |
 | **round / 轮数** | 只用于 UI 展示；不能替代 `lastSeq` 做同步判断 |
 
-> 随 plugin 0.1.9 计划引入的 `plan.*` / `exec.*` / `resolution.*` 分层命名见
-> [会话状态分层与重构](../plans/0.2.0-STATE-REFACTOR.md)；当前仍列现行术语，实现后统一替换。
+> 已随 plugin 0.1.9 发布的 `plan.*` / `exec.*` / `resolution.*` 分层命名见
+> [会话状态分层与重构](../architecture/SESSION-STATE.md)；当前仍列现行术语，实现后统一替换。
 
 ## 4. 工作区与路径
 

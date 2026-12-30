@@ -1,8 +1,8 @@
 # cwd 可移植性：跨设备会话里的工作目录
 
-> 状态：**最终设计**（2026-10-21；2026-12-19 按 0.1.8 插件复核）。插件已发布，设计层面仍不考虑历史数据迁移。
-> 决策经过见 [DECISIONS.md](../plans/DECISIONS.md)；会话身份见 [RECONCILE.md](../sync/RECONCILE.md)；
-> 用户协议见 [USAGE-AGREEMENT.md](../guides/USAGE-AGREEMENT.md)。
+> 状态：**最终设计**（2026-10-21；2026-12-30 按 0.1.9 插件复核）。插件已发布，设计层面仍不考虑历史数据迁移。
+> 决策经过见 [DECISIONS.md](../reference/DECISIONS.md)；会话身份见 [RECONCILE.md](../sync/RECONCILE.md)；
+> 用户协议见 [USAGE-AGREEMENT.md](../reference/USAGE-AGREEMENT.md)。
 >
 > 结论先行：**header canonical，`working-directory/change` 保持 raw；不做 cwd
 > canonical 投影；`nonPortable` 只是本地警告；修正在接收端追加。**

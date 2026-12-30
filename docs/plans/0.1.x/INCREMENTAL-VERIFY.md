@@ -1,6 +1,6 @@
 # 0.1.x 增量前缀校验
 
-> 状态：设计稿，2026-12-20。插件侧 receipt v2 与尾部批次读取已实现（随 plugin 0.1.9 发布；0.1.9 同时包含会话状态分层/hold 修复）；`/chain`、`/chain-digests` 尚未实现，全量校验暂时回退完整 manifest。
+> 状态：设计稿，2026-12-20；2026-12-30 文档刷新：插件侧 receipt v2 与尾部批次读取已随 plugin 0.1.9 发布（0.1.9 同时包含会话状态分层/hold 修复）；`/chain`、`/chain-digests` 尚未实现，全量校验暂时回退完整 manifest。
 > 范围：只新增服务端读取能力和客户端 receipt v2，不升协议、不改现有 manifest 默认形状；旧插件继续走完整 manifest/全前缀校验。
 > 关联：[REQUEST-BUDGET](REQUEST-BUDGET.md)、[PROTOCOL](../../architecture/PROTOCOL.md)。
 

@@ -589,7 +589,7 @@ function checkSummary(result, candidates) {
   lines.push(
     '### 请审核',
     '',
-    '- 查看生成的 `docs/plans/DSH-BREAKING-SESSION-CHANGES.md` 和 `scripts/dsh-breaking-candidates.json`。',
+    '- 查看生成的 `docs/dsh/BREAKING-SESSION-CHANGES.md` 和 `scripts/dsh-breaking-candidates.json`。',
     '- 将确认的规则合入 `scripts/dsh-breaking-rules.json`，修正 epoch/marker/impact 后重新生成报告。',
     '- 候选文件只用于审核，不是生效规则；确认完成后可删除或清空。',
     '',
@@ -603,7 +603,7 @@ function checkUpstream(options) {
   const repo = options.dshRepo
   ensureRepo(repo)
   const statePath = options.state ?? resolve(SCRIPT_DIR, 'dsh-upstream-state.json')
-  const reportPath = options.report ?? resolve(REPO_ROOT, 'docs/plans/DSH-BREAKING-SESSION-CHANGES.md')
+  const reportPath = options.report ?? resolve(REPO_ROOT, 'docs/dsh/BREAKING-SESSION-CHANGES.md')
   const candidatesPath = options.candidates ?? resolve(SCRIPT_DIR, 'dsh-breaking-candidates.json')
   const state = readJson(statePath, 'upstream state')
   if (state === null || typeof state !== 'object'

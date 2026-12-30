@@ -1,6 +1,6 @@
 # 客户端错误规范
 
-> 状态：已实施（2026-12-28，按三层会话状态模型；实施记录见 [STATE-ERROR-CLEANUP](../plans/0.1.x/STATE-ERROR-CLEANUP.md)）。
+> 状态：已实施（2026-12-28，按三层会话状态模型；实施记录见 [STATE-ERROR-CLEANUP](../records/0.1.x/STATE-ERROR-CLEANUP.md)）。
 > 约束插件在浏览器、状态条、详情卡片和日志中如何表达同步错误，避免把「网络连不上」说成「租约丢失」这类误导。
 
 ## 1. 原则
@@ -148,4 +148,4 @@ errorKind?: 'config' | 'network' | 'auth' | 'forbidden' | 'server' | 'unknown'
 - [x] 更新 `OPERATIONS.md` 的气泡/详情卡片展示说明；
 - [x] `reset-pending` 仍按 `format` 处理，不新增 `SyncErrorKind`。
 
-实施结果见 [STATE-ERROR-CLEANUP §7](../plans/0.1.x/STATE-ERROR-CLEANUP.md)。
+实施结果见 [STATE-ERROR-CLEANUP §7](../records/0.1.x/STATE-ERROR-CLEANUP.md)。

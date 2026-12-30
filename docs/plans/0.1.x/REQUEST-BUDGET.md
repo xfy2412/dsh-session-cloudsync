@@ -1,6 +1,6 @@
 # 0.1.x 请求瘦身、变更发现与批量聚合
 
-> 状态：设计稿，2026-12-19；2026-12-29 文档刷新：P1 读接口接入、批量 header 读取、receipt v2、`remoteAttachmentCount` 快速路径与请求观测已实现并随 0.1.9 待发布；服务端 P2–P4 与 P5 候选尚未实现。
+> 状态：设计稿，2026-12-19；2026-12-30 文档刷新：P1 读接口接入、批量 header 读取、receipt v2、`remoteAttachmentCount` 快速路径与请求观测已随 plugin 0.1.9 发布；服务端 P2–P4 与 P5 候选尚未实现。
 > 范围：保持 `/v2`、`PROTOCOL_VERSION = 3` 和旧客户端兼容的增量改动。本文的“changes”是新增的会话变更发现能力，不是设备 API `/v3`；capability 名实现时冻结，暂称 `session-changes`。
 > 关联：[INCREMENTAL-VERIFY](INCREMENTAL-VERIFY.md)、[0.2.0 请求预算增量](../0.2.0/REQUEST-BUDGET.md)、[PROTOCOL](../../architecture/PROTOCOL.md)。
 
@@ -112,7 +112,7 @@
 - 验收同时看请求数、字节数、单轮重复读取比例和 1 秒/10 秒峰值，不只看总请求数；
 - WAF 限流由部署侧负责；插件侧不能假设通过提高 WAF 阈值解决突发。
 
-基线记录见 [BASELINE-2026-12-19](BASELINE-2026-12-19.md)，阶段顺序见 [实施顺序](../IMPLEMENTATION-ORDER.md)。
+基线记录见 [BASELINE-2026-12-19](../../records/0.1.x/BASELINE-2026-12-19.md)，阶段顺序见 [实施顺序](../IMPLEMENTATION-ORDER.md)。
 
 ## 5. 预算目标
 
@@ -133,7 +133,7 @@
 
 ## 7. 兼容与实施顺序（摘要）
 
-> 完整阶段、门禁和 0.2.0 顺序见 [实施顺序](../IMPLEMENTATION-ORDER.md)；本次基线已记录在 [BASELINE-2026-12-19](BASELINE-2026-12-19.md)。
+> 完整阶段、门禁和 0.2.0 顺序见 [实施顺序](../IMPLEMENTATION-ORDER.md)；本次基线已记录在 [BASELINE-2026-12-19](../../records/0.1.x/BASELINE-2026-12-19.md)。
 
 1. 基线与埋点：已建立 2026-12-19 单轮全量同步基线；后续保留每轮 runId 和 endpoint 模板计数；
 2. 插件侧先做同轮去重、并发/速率控制，再使用 `/summary` + `/batches` 和 receipt 增量校验；旧服务端缺少接口时回退缩略；

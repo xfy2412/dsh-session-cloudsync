@@ -1,9 +1,9 @@
 # 实施顺序（0.1.x → 0.2.0）
 
-> 状态：计划稿，2026-12-20；2026-12-29 文档刷新：0.1.9 的全部插件侧代码改动已实现（P1 读接口/receipt v2、三层状态/hold/composer、客户端气泡/分块/错误清理、工具链/笔记/设备修复、运行时兼容闸门骨架），待发布验收和发布；完整全局请求节奏控制仍按实测后另行决定，不阻塞 0.1.9；服务端 0.1.7（P2–P4 等）及之后的 0.1.10/0.2.0 尚未实现。
+> 状态：计划稿，2026-12-20；2026-12-30 文档刷新：插件 0.1.9 已发布，包含全部插件侧代码改动（P1 读接口/receipt v2、三层状态/hold/composer、客户端气泡/分块/错误清理、工具链/笔记/设备修复、运行时兼容闸门骨架）；完整全局请求节奏控制仍按实测后另行决定，不属于 0.1.9 发布门槛；服务端 0.1.7（P2–P4 等）及之后的 0.1.10/0.2.0 尚未实现；兼容代门控与 DSH 0.4 接入绑定在 0.2.0。
 > 先交付 0.1.x 的兼容增量，再做 0.2.0 的格式与语义切换。每一步都保留旧服务端回退或回滚空间。
-> 基线实测见 [0.1.x 请求基线](0.1.x/BASELINE-2026-12-19.md)。
-> 版本边界（2026-12-20）：plugin 0.1.9 包含全部插件侧改动（P1 读接口/receipt v2，以及提前合入的会话状态分层/hold/composer/前端阶段聚合），在 server 0.1.6 上验收；server 0.1.7 提供 P2–P4 API；plugin 0.1.10 只保留必须依赖 server 0.1.7 API 的功能；0.2.0 只保留必须依赖盒子/keybox/独立附件索引等破坏性机制的功能。
+> 基线实测见 [0.1.x 请求基线](../records/0.1.x/BASELINE-2026-12-19.md)。
+> 版本边界（2026-12-30）：plugin 0.1.9 已发布，包含全部插件侧改动（P1 读接口/receipt v2，以及提前合入的会话状态分层/hold/composer/前端阶段聚合），已在 server 0.1.6 上验证；server 0.1.7 提供 P2–P4 API；plugin 0.1.10 只保留必须依赖 server 0.1.7 API 的功能；0.2.0 做盒子/keybox/独立附件索引等破坏性机制切换，并与 DSH 0.4 接入一起实现兼容代门控。
 
 ## 原则
 
@@ -17,7 +17,7 @@
 
 ### P0：基线与清理
 
-- 2026-12-19 已记录一轮单设备全量同步基线：257 次请求、峰值 109 次/秒、57 个会话重复读取；详见 [请求基线](0.1.x/BASELINE-2026-12-19.md)；
+- 2026-12-19 已记录一轮单设备全量同步基线：257 次请求、峰值 109 次/秒、57 个会话重复读取；详见 [请求基线](../records/0.1.x/BASELINE-2026-12-19.md)；
 - 2026-12-20 已清理插件中无调用方、仍请求已移除 `/v2/changes` 的 `pullOnce`/`readCursor` 代码及 cursor-only 类型；
 - 保留每轮 runId 和 endpoint 模板统计，后续用来验证请求数、重复读取和峰值，避免只依赖 WAF 总日志。
 
@@ -33,9 +33,9 @@
 - 对规划补读 header 引用做有界并发（当前上限 4）；完整全局速率控制按实测另行决定，不作为 0.1.9 发布门槛；
 - 加入 receipt v2 的增量校验，按需读取尾部批次；
 - 补齐请求计数：区分 manifest、summary、batches、blob、append、lease、health、me。
-- 2026-12-19 已实现首个增量：元数据缓存不再因 push 后的 inventory 失效被清空；规划补读 header 走已有摘要 + `/batches` 首页（旧服务端回退 manifest）；并发 `/health` 能力检查合并；header blob 改用批量 blob 读取；规划批次引用补读并发上限为 4。记录见 [读接口接入记录](0.1.x/READ-API-ADOPTION.md)。
+- 2026-12-19 已实现首个增量：元数据缓存不再因 push 后的 inventory 失效被清空；规划补读 header 走已有摘要 + `/batches` 首页（旧服务端回退 manifest）；并发 `/health` 能力检查合并；header blob 改用批量 blob 读取；规划批次引用补读并发上限为 4。记录见 [读接口接入记录](../records/0.1.x/READ-API-ADOPTION.md)。
 - 2026-12-19 已实现 receipt v2 与尾部批次读取：持久化 `verifiedThroughSeq` / `verifiedThroughBatchIndex` / `remoteBatchCount`；稳定远端跳过前缀校验，变化时从已验证帧起读取批次页；无 `/chain` 时全量校验回退 manifest。
-- 随 plugin 0.1.9 并行发布 [会话状态分层与重构](0.2.0-STATE-REFACTOR.md)：`plan.*`/`exec.*`/`resolution.*` 分层、plan 期 remoteAhead 与 composer 禁用、hold 接线/显式错误、pull 优先与按会话释放；同样是纯插件侧改动，不依赖 server 0.1.7。
+- 已随 plugin 0.1.9 发布 [会话状态分层与重构](../architecture/SESSION-STATE.md)：`plan.*`/`exec.*`/`resolution.*` 分层、plan 期 remoteAhead 与 composer 禁用、hold 接线/显式错误、pull 优先与按会话释放；同样是纯插件侧改动，不依赖 server 0.1.7。
 
 验收：同一场景下总请求数和峰值明显下降；不再出现同一轮内同一会话 manifest/header 双读；旧服务端、旧插件兼容路径通过；WAF 关闭时与基线对比，WAF 开启时按现有规则做冒烟检查，若仍触发限流则继续从插件侧处理。
 

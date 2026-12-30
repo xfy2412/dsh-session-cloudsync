@@ -147,7 +147,7 @@ export interface CreatedWorkspace {
 /**
  * 面向客户端的使用协议文档。
  *
- * 仓库文档是唯一来源：发布构建把 `docs/guides/USAGE-AGREEMENT.md` 复制到
+ * 仓库文档是唯一来源：发布构建把 `docs/reference/USAGE-AGREEMENT.md` 复制到
  * `lib/agreement.md`；源码直跑时回退到仓库文档。hash 就是客户端记录的已读版本。
  */
 export interface AgreementDocument {
@@ -162,7 +162,7 @@ export interface AgreementDocument {
 /** 发布包内路径 + 源码直跑时的仓库文档回退。 */
 const AGREEMENT_FILES = [
   new URL('./agreement.md', import.meta.url),
-  new URL('../../../docs/guides/USAGE-AGREEMENT.md', import.meta.url),
+  new URL('../../../docs/reference/USAGE-AGREEMENT.md', import.meta.url),
 ]
 
 /**

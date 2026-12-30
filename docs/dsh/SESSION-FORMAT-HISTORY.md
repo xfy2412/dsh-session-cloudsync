@@ -9,7 +9,7 @@
 3. 因此 `formatVersion` **不属于**云同步层的会话生命周期身份。当前云同步把 `createdAt + formatVersion` 当作生命周期不变量（见下节），会让 DSH 的格式升级表现为“历史分叉”，这是错误归类。
 4. 但也不能简单忽略 `formatVersion`：新旧代际的事件数量、序号、载荷和 header 都可能不同，旧 DSH 也拒绝更新代际。云同步需要把 `formatVersion` 作为**强于兼容代的日志表示升级因素**单独设计升级/分支流程；短期至少应把它从身份/决定绑定中移除，并用独立的显式状态拦截未实现的格式升级，而不是误报分叉或自动重传。
 
-另见：[DSH 破坏性会话变更新增表](DSH-BREAKING-SESSION-CHANGES.md)——同一 `formatVersion=4` 内已经存在的必需事件、载荷版本、header 和语义兼容边界均由脚本生成并附证据。
+另见：[DSH 破坏性会话变更新增表](BREAKING-SESSION-CHANGES.md)——同一 `formatVersion=4` 内已经存在的必需事件、载荷版本、header 和语义兼容边界均由脚本生成并附证据。
 
 ## DSH 历代 `SESSION_FORMAT_VERSION`
 
@@ -101,7 +101,7 @@ DSH 当前已存在两类会让“同一份旧日志 → 同一份新格式日�
 
 - 状态文件 `scripts/dsh-upstream-state.json` 保存 `reportFromTag`、`lastScannedTag`、`lastCheckedAt`；
 - 从 `lastScannedTag` 之后发现新标签且存在事件/持久化 root/变更文档差异时：
-  - 重新生成 [DSH-BREAKING-SESSION-CHANGES.md](DSH-BREAKING-SESSION-CHANGES.md)；
+  - 重新生成 [DSH 破坏性会话变更新增表](BREAKING-SESSION-CHANGES.md)；
   - 生成待审核候选 `scripts/dsh-breaking-candidates.json`（只对新顶层事件给出自动 marker，其余变化列为 reviewItems）；
   - 更新状态文件并在固定分支 `automation/dsh-upstream-check` 上提交，自动开/更新 PR；候选规则不会自动进入生效的 `scripts/dsh-breaking-rules.json`，需人工确认兼容代、marker、impact 后合入；
 - 没有事件/schema/文档变更（或没有新标签）时：直接结束，不提交状态文件、不创建 PR；扫描时间只保留在本次运行的临时结果中，不写入仓库历史。Action 不会直接向 main 提交。

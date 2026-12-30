@@ -30,7 +30,7 @@
 - [KEYBOX-MIGRATION](KEYBOX-MIGRATION.md)：keybox、恢复码、主密钥选择、Vault 与一次性迁移脚本。
 - [ATTACHMENT-INDEX](ATTACHMENT-INDEX.md)：独立附件索引表、写入/读取语义、旧索引转换与缺失附件。
 - [DSH-0.4-SUPPORT](DSH-0.4-SUPPORT.md)：DSH 0.4 工作区/环境机制调研、版本闸门、对 0.1.x 与盒子的影响、环境同步结论与实施顺序。
-- [会话状态分层与重构](../0.2.0-STATE-REFACTOR.md)：已提前到 plugin 0.1.9 发布，不混入本组协议切换。
+- [会话状态分层与重构](../../architecture/SESSION-STATE.md)：已提前到 plugin 0.1.9 发布，不混入本组协议切换。
 
 ## 尚未拍板
 

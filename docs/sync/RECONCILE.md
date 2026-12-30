@@ -1,9 +1,9 @@
 # 同步对账：会话身份与自动同步流程
 
-> 状态：**已实现**（2026-12-19 按插件 0.1.8 复核）。对账、根会话选择（上传白名单）与工作区映射均已落地，
+> 状态：**已实现**（2026-12-30 按插件 0.1.9 复核）。对账、根会话选择（上传白名单）与工作区映射均已落地，
 > 界面见 [OPERATIONS](../guides/OPERATIONS.md)。仍不考虑 0.x 历史数据迁移。相关文档：
 > [CWD.md](../architecture/CWD.md)（cwd 可移植性）、[VAULT.md](VAULT.md)（工作区 key 与本地绑定）、
-> [USAGE-AGREEMENT.md](../guides/USAGE-AGREEMENT.md)（修改边界）、[GLOSSARY.md](../guides/GLOSSARY.md)（术语）、
+> [USAGE-AGREEMENT.md](../reference/USAGE-AGREEMENT.md)（修改边界）、[GLOSSARY.md](../reference/GLOSSARY.md)（术语）、
 > [PROMPT-GUIDANCE.md](../legacy/guides/PROMPT-GUIDANCE.md)（已归档的 agent cwd 提示词设计稿）。
 >
 > 本文定两件事：

@@ -92,7 +92,7 @@ DSH 本地附件是内容寻址对象（`<xx>` 是 digest 前两位）：
 `/v2/sessions/:id/attachment-indexes`。**过渡说明**：0.2.0 计划把批次引用从 manifest
 搬进帧表并做紧凑编码，届时这两个字段随批次一起落列，字段名保持不变。
 
-实现细节、校验与测试清单见 `ATTACHMENT-SYNC-SERVER-API.md`。
+实现细节、校验与测试清单见 [ATTACHMENT-SYNC-API.md](ATTACHMENT-SYNC-API.md)。
 
 ## 5. 上传流程
 
@@ -325,5 +325,4 @@ UI 在会话底栏的快捷操作栏：「检查附件」；结果用底栏弹�
 - 在**下一次有真实事件的新帧**上挂历史缺失附件的索引；索引条目可以来自旧帧，读取端按 `attachmentId` 合并；
 - 插件侧即可完成，不新增服务端端点；静止会话的补传留给后续服务端索引清单方案。
 
-详见 [SESSION-BAR-ATTACHMENT-BACKFILL.md](SESSION-BAR-ATTACHMENT-BACKFILL.md)。
-
+详见 [SESSION-BAR.md](SESSION-BAR.md)。
