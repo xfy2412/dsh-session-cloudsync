@@ -96,6 +96,18 @@
         "docs/persistence-changes/2026-12-07-workspace-root-change-host.zh.md"
       ],
       "root": "event:workspace-root/change"
+    },
+    {
+      "epoch": 6,
+      "firstTag": "dsh-v0.4.0-alpha.1",
+      "kind": "必读事件新增",
+      "marker": "event.type === 'environment/change'",
+      "impact": "旧读取器拒绝未知的必需事件，整份日志无法读取。",
+      "evidence": [
+        "docs/persistence-changes/2026-12-10-environment-change-event.zh.md"
+      ],
+      "eventType": "environment/change",
+      "root": "event:environment/change"
     }
   ],
   "notes": [

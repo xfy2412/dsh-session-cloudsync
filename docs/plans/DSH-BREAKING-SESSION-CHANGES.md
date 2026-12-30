@@ -17,6 +17,7 @@
 | 4 | `dsh-v0.2.3-alpha.3` | SessionHeader 值新增 | header.origin === 'side' | 旧 V4 JSONL/SQLite 读取器在 header 校验时拒绝 side，无法读取该会话。 | `2026-11-20-side-session-origin.zh.md` |
 | 5 | `dsh-v0.3.0-alpha.1` | SessionHeader 值新增 | header.origin === 'rewind' | 早期 V4 格式校验只接受 subagent/side，拒绝 rewind。 | `2026-12-03-session-origin-rewind.zh.md` |
 | 5 | `dsh-v0.3.0-alpha.1` | 事件字段语义新增 | workspace-root/change 事件记录带 host | 旧读取器忽略 host，将执行主机选择误读为在本机移动到未变化的目录。 | `2026-12-07-workspace-root-change-host.zh.md` |
+| 6 | `dsh-v0.4.0-alpha.1` | 必读事件新增 | event.type === 'environment/change' | 旧读取器拒绝未知的必需事件，整份日志无法读取。 | `2026-12-10-environment-change-event.zh.md` |
 
 ### 备注
 
@@ -56,7 +57,6 @@
 | `dsh-v0.2.3-alpha.4` | `2026-11-24-session-auto-resume-source.zh.md` | 已有记录仍然有效，现有变体均未改变。MessageSource 可通过声明合并扩展，所有读取方都会对未知类型走默认分支：模型请求重建把该消息作为用户输入保留，Web 对话界面把它显示为标题为“收到执行请求”的通用回合触发行。因此旧读取方可以安全解读新日志，新读取方读取旧日志的方式不变。 |
 | `dsh-v0.2.3-alpha.4` | `2026-11-27-workspace-root-change-environment.zh.md` | 已有记录不含 `environment`，含义不变：不含该字段的事件选择本地环境。每个事件中的 `cwd` 仍是 Session 的本地工作目录，因此只认识 `cwd` 的读取方（工作目录 projection、workspace-changes、sandbox-policy-git 以及变更请求面板）仍然读到本地路径。较旧的读取方忽略这个额外属性；唯一写入 `environment` 的实验插件 dsh-tool-environmen… |
 | `dsh-v0.3.0-alpha.1` | `2026-11-25-latest-reminder-source.zh.md` | latest-reminder 来源新增一个判别变体，不改变已有消息载荷。已发布的 V4 读取方保留未知生产方的来源元数据和消息内容；当前读取方继续接受已有来源。这一行是建议性的 user 角色上下文，使用 time-context 已在使用的快照形式，不是新的控制事件，因此 Session 格式版本保持不变。 |
-| `dsh-v0.4.0-alpha.1` | `2026-12-10-environment-change-event.zh.md` | 这是新事件，已存储的记录都不变：`workspace-root/change` 的字段及其含义保持原样。日志里没有 `environment/change` 的会话不跟随任何已保存环境，也没有其余目录，更早的日志都按这个含义读取。这个事件读取时是必需的，没有标记为可忽略。不认识这个类型的读取方会拒绝整个日志，而不是丢掉这条记录：按 0.2.3-alpha.4 版本的源码（本记录没有实际运行它），`validateStoredEvents… |
 | `dsh-v0.4.0-alpha.1` | `2026-12-13-compaction-summary-request-omissions.zh.md` | 已有记录仍然有效：只要摘要请求原样带上了整个被替换范围，这两个属性就不出现，本次变更之前写入的记录都是这种情况。没有读取方用它们派生消息、价格或 surface；`shadowedRange`、`shadowedSeqs` 与紧随其后的替换含义不变，因此忽略新属性的旧读取方回放出相同的 surface。需要重建这次摘要请求的读取方用它们还原实际发出的请求；属性缺失表示请求完整带上了 `shadowedSeqs` 中的每个节点。 |
 | `dsh-v0.4.0-alpha.1` | `2026-12-21-response-identifiers.zh.md` | 已有记录仍然有效。缺少某个标识表示日志没有记录它：响应没有携带，或写入该记录的版本不为这类响应记录标识。两个标识可以只出现一个。没有读者依据这些字段改变行为：请求组装、回放、恢复、重试决策和投影都不读取它们。旧版本读者把它们当作不透明数据保留：`expandAssistantStream` 只检查原始 `chunk` 记录的键，不检查其中流块的键；`BlockAssembler` 只从 finish 流块读取 `reason` 和 `r… |
 | `dsh-v0.4.0-alpha.1` | `2026-12-23-max-tokens-lowered-cap.zh.md` | 已有记录仍然有效。缺少该值表示适配器收到的是请求自身的上限，或者写入该记录的版本不报告调低后的上限。没有任何读取方从日志里的这个字段推导行为：请求组装、回放、恢复和投影都不读取它，`dsh-compaction-basic` 只从刚结束的那次尝试的实时 `agent/request-finish` 负载里读取它。旧读取方把它当作不透明数据保留：`expandAssistantStream` 原样返回原始 `chunk` 记录里的流块，a… |
@@ -67,6 +67,6 @@
 ## 复核方式
 
 ```powershell
-node scripts/dsh-format-history.mjs scan --dsh-repo dsh-upstream --from dsh-v0.2.1-rc.1 --to dsh-v0.4.1-alpha.1 --docs --compat
-node scripts/dsh-format-history.mjs find-event team/mode action-cards/decision workspace-root/change environment/change --dsh-repo dsh-upstream --from dsh-v0.2.1-rc.1 --to dsh-v0.4.1-alpha.1
+node scripts/dsh-format-history.mjs scan --dsh-repo ../deepseek-harness --from dsh-v0.2.1-rc.1 --to dsh-v0.4.1-alpha.1 --docs --compat
+node scripts/dsh-format-history.mjs find-event team/mode action-cards/decision workspace-root/change environment/change --dsh-repo ../deepseek-harness --from dsh-v0.2.1-rc.1 --to dsh-v0.4.1-alpha.1
 ```
