@@ -1,0 +1,119 @@
+# Check DSH upstream tags for persisted-session format changes.
+#
+# - With compatible/schema/document changes: regenerate the breaking-change
+#   report, write candidate rules, and open/update a pull request for review.
+# - Without changes: only commit the updated scan time/state to main.
+#
+# Upstream checkout uses DSH_UPSTREAM_TOKEN when the upstream repository is
+# private; a public upstream can fall back to github.token. The repository
+# variable DSH_UPSTREAM_REPOSITORY overrides the default upstream repository.
+name: dsh-upstream-check
+
+on:
+  schedule:
+    # Daily at 03:23 UTC. Each run without changes commits a new scan time.
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+  repository_dispatch:
+    types: [dsh-release]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: dsh-upstream-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Checkout DSH upstream
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ vars.DSH_UPSTREAM_REPOSITORY || 'deepseek-ai/deepseek-harness' }}
+          token: ${{ secrets.DSH_UPSTREAM_TOKEN || github.token }}
+          path: dsh-upstream
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Check upstream tags
+        id: check
+        shell: bash
+        env:
+          DSH_UPSTREAM_PATH: ${{ github.workspace }}/dsh-upstream
+          CHECK_RESULT: ${{ runner.temp }}/dsh-check-result.json
+          PR_BODY: ${{ runner.temp }}/dsh-pr-body.md
+        run: |
+          set -euo pipefail
+          NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          node scripts/dsh-format-history.mjs check \
+            --dsh-repo "$DSH_UPSTREAM_PATH" \
+            --state scripts/dsh-upstream-state.json \
+            --report docs/plans/DSH-BREAKING-SESSION-CHANGES.md \
+            --candidates scripts/dsh-breaking-candidates.json \
+            --result "$CHECK_RESULT" \
+            --pr-body "$PR_BODY" \
+            --now "$NOW"
+          node --test tests/dsh-format-history.test.mjs
+          node -e '
+          const fs = require("fs");
+          const result = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+          fs.appendFileSync(process.env.GITHUB_OUTPUT,
+            "has_changes=" + String(result.hasChanges) + "\n" +
+            "latest_tag=" + String(result.to) + "\n");
+          ' "$CHECK_RESULT"
+
+      - name: Commit scan state when unchanged
+        if: steps.check.outputs.has_changes != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add scripts/dsh-upstream-state.json
+          if git diff --cached --quiet; then
+            echo 'No scan-state change to commit.'
+            exit 0
+          fi
+          git commit -m 'chore: 更新 DSH 格式巡检记录'
+          git push origin HEAD:main
+
+      - name: Open or update pull request for changes
+        if: steps.check.outputs.has_changes == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_BODY: ${{ runner.temp }}/dsh-pr-body.md
+        run: |
+          set -euo pipefail
+          BRANCH='automation/dsh-upstream-check'
+          TITLE="chore: 检查 DSH ${{ steps.check.outputs.latest_tag }} 格式变更"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git checkout -B "$BRANCH"
+          git add docs/plans/DSH-BREAKING-SESSION-CHANGES.md \
+            scripts/dsh-breaking-candidates.json \
+            scripts/dsh-upstream-state.json
+          if git diff --cached --quiet; then
+            echo 'No generated files changed.'
+            exit 0
+          fi
+          git commit -m "$TITLE"
+          git push --force origin HEAD:refs/heads/$BRANCH
+          PR_NUMBER="$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
+          if [ -z "$PR_NUMBER" ]; then
+            gh pr create --base main --head "$BRANCH" --title "$TITLE" --body-file "$PR_BODY"
+          else
+            gh pr edit "$PR_NUMBER" --title "$TITLE" --body-file "$PR_BODY"
+          fi

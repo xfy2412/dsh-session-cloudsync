@@ -9,6 +9,8 @@
 3. 因此 `formatVersion` **不属于**云同步层的会话生命周期身份。当前云同步把 `createdAt + formatVersion` 当作生命周期不变量（见下节），会让 DSH 的格式升级表现为“历史分叉”，这是错误归类。
 4. 但也不能简单忽略 `formatVersion`：新旧代际的事件数量、序号、载荷和 header 都可能不同，旧 DSH 也拒绝更新代际。云同步需要把 `formatVersion` 作为**强于兼容代的日志表示升级因素**单独设计升级/分支流程；短期至少应把它从身份/决定绑定中移除，并用独立的显式状态拦截未实现的格式升级，而不是误报分叉或自动重传。
 
+另见：[DSH 破坏性会话变更新增表](DSH-BREAKING-SESSION-CHANGES.md)——同一 `formatVersion=4` 内已经存在的必需事件、载荷版本、header 和语义兼容边界均由脚本生成并附证据。
+
 ## DSH 历代 `SESSION_FORMAT_VERSION`
 
 | 代 | 证据/时间 | 升级原因与主要变化 | 迁移特征 |
@@ -45,6 +47,15 @@
 5. **升级只单向可行**
    - 新 DSH 能读取并迁移旧格式；旧 DSH 读到更高版本会拒绝。跨设备混合 DSH 版本时，已由新版写过的会话不能安全交给只支持旧格式的设备。
 
+## 迁移输出不一定跨设备一致
+
+DSH 当前已存在两类会让“同一份旧日志 → 同一份新格式日志”不成立的因素：
+
+- V3→V4 会读取同一存储根目录下的直属子 Session 日志，用可用的子日志证据补齐父会话的目录事实；两台设备上收集到的子日志集合不同，目标 V4 可能不同（见 `packages/session/session-format-v3-to-v4/README.zh.md` 与 `docs/cookbook/adding-a-session-format-version.zh.md`）。
+- DSH 允许在目标格式发布后修复或扩展 N→N+1 转换器（只要输出仍兼容目标格式）；已生成的后继文件不会重跑迁移，因此不同 DSH/迁移器版本也可能对同一旧输入产生不同结果。
+
+所以云同步不能假设迁移结果是确定性的，也不能自动合并不同设备生成的迁移结果；处理规则见 [兼容设计 §4.6](SESSION-FORMAT-COMPATIBILITY.md)。
+
 ## 对 dsh-session-cloudsync 当前实现的影响
 
 当前同步层把 `formatVersion` 当作生命周期身份的一部分：
@@ -61,7 +72,7 @@
 1. **身份与表示分离**
    - 逻辑会话身份：`sessionId + createdAt`（DSH 跨格式迁移保持的两项）。
    - 日志表示代际：`SessionHeader.version`（DSH `formatVersion`），只表示该逻辑会话当前采用的日志格式 generation；它必须在 manifest/header 里保留，但不能参与“是不是同一会话”的判断或 blocked 决定的绑定。
-   - 兼容代：我们设计的 `compatEpoch`/`requiredFormat`，解决同一 DSH 日志代际内的新事件兼容；与 DSH `formatVersion` 也不是同一维度。
+   - 兼容代：我们设计的 `compatEpoch`/`requiredEpoch`，解决同一 DSH 日志代际内的新事件兼容；与 DSH `formatVersion` 也不是同一维度。兼容代由插件扫描实际 header/事件得到（见 [兼容设计](SESSION-FORMAT-COMPATIBILITY.md)），不按 DSH 版本或 `formatVersion` 直接授予。
 2. **移除生命周期判定中的 `formatVersion`**
    - `sync-plan`、`engine` 的追加前检查不再因同 `id + createdAt` 的 formatVersion 不同而判 `history-diverged`。
    - `controller` 的 blocked/decision、Host API 的 resolveBlocked、状态展示/恢复操作不再要求 `formatVersion` 作为生命周期键；必要时随任务/状态附带显示，但不用于身份匹配。
@@ -73,9 +84,32 @@
    - 兼容性上，`formatVersion` 是比 `compatEpoch` 更强的单向升级：新 DSH 可读/迁移旧代；旧 DSH 拒绝新代。若服务端要同时服务不同 DSH 格式，必须按客户端可读的日志格式做与 `compatEpoch` 类似但独立的可见性门控，或者明确要求会话升级后旧设备停用该会话。
    - 在格式升级同步流程实现前，短期安全行为应是**独立、明确的“DSH 日志格式升级待处理/不受支持”状态**（可以 fail-closed），而不是 `history-diverged`，也不是静默当作同一条 append-only 日志续写。
 
-## 下一步需要拍板
+## 已采纳的设计约束
 
-- 格式 generation 是保留旧代供旧 DSH 继续读写（分支），还是升级后旧格式只保留历史快照、旧设备不再同步该会话；
-- 新 DSH 只读旧会话时是否保持远端旧代际不动；首次写入触发升级时如何取得全局写租约、如何上传新的完整基线；
-- 服务端/云同步的接口是否增加 `formatVersion` 兼容查询（与 `compatEpoch` 分开）以及升级后的世代选择规则；
-- 移除生命周期 `formatVersion` 后，blocked/decision、旧状态迁移、replace 脚本应保留哪些字段；是否需要保留 `formatVersion` 仅作诊断。
+- 逻辑会话身份是 `sessionId + createdAt`；`formatVersion` 与 `compatEpoch` 都不参与身份判定。全部具体接口调整与旧状态迁移仍待实现。
+- 日志表示按逻辑会话维护多代：升级是整会话表示发布，不是普通 append；旧表示在升级后只读保留用于迁移来源/审计，旧格式设备默认进入“需要升级”状态，不允许继续写旧链。
+- 同一源表示到同一目标 `formatVersion` 的首个完整迁移上传成为 canonical；后续 digest 相同则幂等，不同则以 `format-upgrade-conflict` 拒绝覆盖、不自动合并，详见 [兼容设计 §4.5/§4.6](SESSION-FORMAT-COMPATIBILITY.md)。
+- 兼容代由插件按实际 header/事件扫描判定；规则目录随插件发行版冻结，插件发行版遇到未覆盖的必需事件必须 `unknown`/fail-closed。`dshRuntimeSupport` 继续作为运行时加载闸门，但不用于直接换算兼容代。
+- DSH `formatVersion` 升级按 [兼容设计 §4.5](SESSION-FORMAT-COMPATIBILITY.md) 的多日志表示流程处理：新表示全量重扫得到自己的 `requiredEpoch`，不因 `formatVersion` 编号变化自动提升兼容代；旧读取器也会被独立的 `readFormatVersions` 门控挡住。
+- 迁移/冲突节点与 `compat-raise` 分开记录；管理台展示来源/目标格式版本、epoch、源/目标表示与产出设备等元数据。
+
+待定的实现细节（旧表示保留期限、冲突候选是否隔离保存完整链、管理员 override、旧状态迁移、replace 脚本字段清理等）见 [兼容设计 §8](SESSION-FORMAT-COMPATIBILITY.md)。
+
+## 上游巡检自动化
+
+工作流 [.github/workflows/dsh-upstream-check.yml](../../.github/workflows/dsh-upstream-check.yml) 在每日定时、手动触发或 `repository_dispatch` 时克隆 DSH 上游（要求有全部 tags），并运行 `scripts/dsh-format-history.mjs check`：
+
+- 状态文件 `scripts/dsh-upstream-state.json` 保存 `reportFromTag`、`lastScannedTag`、`lastCheckedAt`；
+- 从 `lastScannedTag` 之后发现新标签且存在事件/持久化 root/变更文档差异时：
+  - 重新生成 [DSH-BREAKING-SESSION-CHANGES.md](DSH-BREAKING-SESSION-CHANGES.md)；
+  - 生成待审核候选 `scripts/dsh-breaking-candidates.json`（只对新顶层事件给出自动 marker，其余变化列为 reviewItems）；
+  - 更新状态文件并在固定分支 `automation/dsh-upstream-check` 上提交，自动开/更新 PR；候选规则不会自动进入生效的 `scripts/dsh-breaking-rules.json`，需人工确认兼容代、marker、impact 后合入；
+- 没有事件/schema/文档变更（或没有新标签）时：只把新的扫描时间和最新已检查标签写入状态文件，并直接提交到 main。
+
+本地复核命令：
+
+```powershell
+node scripts/dsh-format-history.mjs check --dsh-repo ../deepseek-harness --now 2026-12-30T09:00:00Z
+```
+
+配置：上游默认 `deepseek-ai/deepseek-harness`，可用仓库变量 `DSH_UPSTREAM_REPOSITORY` 覆盖；上游私有仓库需配置 secret `DSH_UPSTREAM_TOKEN`（公开仓库可回退到 `github.token`）。无变动直提交 main 需要允许 Actions 对 main 写入；自动 PR 使用 `GITHUB_TOKEN` 提交，若希望自动 PR 触发普通 `pull_request` CI 需改用 GitHub App/PAT。

@@ -27,7 +27,8 @@
     "dev:server": "node scripts/dev-server.mjs",
     "dev:dsh": "node scripts/dev-dsh.mjs",
     "dev:console": "node tests/m0/console/server.mjs",
-    "dev:panel": "node dev/console/server.mjs"
+    "dev:panel": "node dev/console/server.mjs",
+    "dsh:format-history": "node scripts/dsh-format-history.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.4",
