@@ -31,6 +31,8 @@
 
 - [0.1.x 计划](plans/0.1.x/README.md)：兼容增量：0.1.9 插件侧已实现待发布；后续服务端变更发现、批量 manifest、链校验与 0.1.10 接入。
 - [0.2.0 计划](plans/0.2.0/README.md)：盒子、keybox、独立附件索引与 workspace 语义切换。
+- [跨版本会话兼容](plans/SESSION-FORMAT-COMPATIBILITY.md)：同一协议内的客户端能力上报与逐会话格式门控；适用范围包括公益服与后续自部署版本，不改变 0.2.0 只用 `/v3` 的边界。
+- [DSH formatVersion 升级史](plans/DSH-SESSION-FORMAT-HISTORY.md)：历代日志格式升级原因、迁移处理与云同步生命周期影响（含移除 `formatVersion` 身份判定的依据）。
 - [实施顺序](plans/IMPLEMENTATION-ORDER.md)：0.1.x → 0.2.0 的阶段、依赖和门禁。
 - [0.1.x 请求基线](plans/0.1.x/BASELINE-2026-12-19.md)：单设备全量同步的 WAF 日志实测记录（脱敏）。
 - [读接口接入记录](plans/0.1.x/READ-API-ADOPTION.md)：summary/batches 长期未接入的原因、首个修复与教训。
