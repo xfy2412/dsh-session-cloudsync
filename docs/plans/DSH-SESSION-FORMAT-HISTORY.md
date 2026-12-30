@@ -104,7 +104,7 @@ DSH 当前已存在两类会让“同一份旧日志 → 同一份新格式日�
   - 重新生成 [DSH-BREAKING-SESSION-CHANGES.md](DSH-BREAKING-SESSION-CHANGES.md)；
   - 生成待审核候选 `scripts/dsh-breaking-candidates.json`（只对新顶层事件给出自动 marker，其余变化列为 reviewItems）；
   - 更新状态文件并在固定分支 `automation/dsh-upstream-check` 上提交，自动开/更新 PR；候选规则不会自动进入生效的 `scripts/dsh-breaking-rules.json`，需人工确认兼容代、marker、impact 后合入；
-- 没有事件/schema/文档变更（或没有新标签）时：只把新的扫描时间和最新已检查标签写入状态文件，并直接提交到 main。
+- 没有事件/schema/文档变更（或没有新标签）时：直接结束，不提交状态文件、不创建 PR；扫描时间只保留在本次运行的临时结果中，不写入仓库历史。Action 不会直接向 main 提交。
 
 本地复核命令：
 
@@ -112,4 +112,4 @@ DSH 当前已存在两类会让“同一份旧日志 → 同一份新格式日�
 node scripts/dsh-format-history.mjs check --dsh-repo ../deepseek-harness --now 2026-12-30T09:00:00Z
 ```
 
-配置：上游默认 `deepseek-ai/deepseek-harness`，可用仓库变量 `DSH_UPSTREAM_REPOSITORY` 覆盖；上游私有仓库需配置 secret `DSH_UPSTREAM_TOKEN`（公开仓库可回退到 `github.token`）。无变动直提交 main 需要允许 Actions 对 main 写入；自动 PR 使用 `GITHUB_TOKEN` 提交，若希望自动 PR 触发普通 `pull_request` CI 需改用 GitHub App/PAT。
+配置：上游默认 `deepseek-ai/deepseek-harness`，可用仓库变量 `DSH_UPSTREAM_REPOSITORY` 覆盖；上游私有仓库需配置 secret `DSH_UPSTREAM_TOKEN`（公开仓库可回退到 `github.token`）。自动开 PR 仍需要 `contents: write` 推送 `automation/dsh-upstream-check` 分支和 `pull-requests: write` 创建/更新 PR；该写权限不用于 main，建议给 main 加分支保护禁止直接推送。若希望自动 PR 触发普通 `pull_request` CI 需改用 GitHub App/PAT。

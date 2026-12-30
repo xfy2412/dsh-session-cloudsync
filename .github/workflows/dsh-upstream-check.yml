@@ -2,8 +2,10 @@
 #
 # - With compatible/schema/document changes: regenerate the breaking-change
 #   report, write candidate rules, and open/update a pull request for review.
-# - Without changes: only commit the updated scan time/state to main.
+# - Without changes: stop without creating a commit or pull request.
 #
+# The workflow never pushes to main; contents: write is used only to update the
+# automation/dsh-upstream-check branch for the review PR.
 # Upstream checkout uses DSH_UPSTREAM_TOKEN when the upstream repository is
 # private; a public upstream can fall back to github.token. The repository
 # variable DSH_UPSTREAM_REPOSITORY overrides the default upstream repository.
@@ -73,21 +75,6 @@ jobs:
             "has_changes=" + String(result.hasChanges) + "\n" +
             "latest_tag=" + String(result.to) + "\n");
           ' "$CHECK_RESULT"
-
-      - name: Commit scan state when unchanged
-        if: steps.check.outputs.has_changes != 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add scripts/dsh-upstream-state.json
-          if git diff --cached --quiet; then
-            echo 'No scan-state change to commit.'
-            exit 0
-          fi
-          git commit -m 'chore: 更新 DSH 格式巡检记录'
-          git push origin HEAD:main
 
       - name: Open or update pull request for changes
         if: steps.check.outputs.has_changes == 'true'
