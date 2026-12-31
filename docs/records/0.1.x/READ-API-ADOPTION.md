@@ -1,6 +1,6 @@
 # 读接口接入与同步请求优化记录（2026-12-20）
 
-> 状态：P1 的读接口接入、header 批量读取、receipt v2、尾部批次读取和 `remoteAttachmentCount` 快速路径已随 plugin 0.1.9 发布；2026-12-31 范围调整：服务端 0.1.7 只做 flags 表与批量 manifest（已实现待发布），不做 changes/chain。
+> 状态：P1 的读接口接入、header 批量读取、receipt v2、尾部批次读取和 `remoteAttachmentCount` 快速路径已随 plugin 0.1.9 发布；2026-12-31 范围调整：服务端 0.1.7 已发布，只做 flags 表与批量 manifest，不做 changes/chain。
 > 相关计划：[请求预算](../../plans/0.1.x/REQUEST-BUDGET.md)、[增量校验](../../plans/0.1.x/INCREMENTAL-VERIFY.md)、[实施顺序](../../plans/IMPLEMENTATION-ORDER.md)。
 
 ## 结论
@@ -193,7 +193,7 @@ receipt、元数据或附件计数缓存”的完全冷启动是另一种口径�
 - server 0.1.7 的 `flags` 表已实现（schema v7），只用于 0.2.0 迁移阶段标记；旧子代理
   树字段不做 server 0.1.7 自动回填（当前测试环境已用一次性维护脚本完成）。
 - `/chain`、`/chain-digests` 不做；全量校验复用 `/batches` 分页。
-- 批量 manifest 已实现（`POST /v2/sessions/manifests`，`batch-manifests` capability，待发布）；其他没有回填树字段的旧环境仍可能为每个旧子代理发
+- 批量 manifest 已发布（`POST /v2/sessions/manifests`，`batch-manifests` capability）；其他没有回填树字段的旧环境仍可能为每个旧子代理发
   一次 `/batches` 首页，接入批量 manifest 后可减少总量。
 - `/v2/changes`、设备确认游标/ack、30 天保留取消，不进入 0.1.x；0.2.0 使用 `/v3/me` 明文层 + 盒子水位。
 - 完整全局请求节奏控制未做，作为实测驱动的后续项：当前只有 header 引用补读的

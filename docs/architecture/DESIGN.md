@@ -1,6 +1,6 @@
 # 设计
 
-> 状态（2026-12-30）：服务端 0.1.6、插件 0.1.9。服务端 v2-only / protocol 3；插件走 v2、批量 blob 与 zstd；
+> 状态（2026-12-31）：服务端 0.1.7、插件 0.1.9。服务端 v2-only / protocol 3；插件走 v2、批量 blob 与 zstd；
 > 事件批次传输、客户端防护（composer block / 行标记 / 同步气泡 / 底部会话状态条）、Vault V0–V3 与 L3 笔记均已实现。
 > L2/L3 的加密附加数据层与多工作区映射见 [VAULT.md](../sync/VAULT.md)。
 > cwd 处理见 [CWD.md](CWD.md)；会话身份与启动对账见 [RECONCILE.md](../sync/RECONCILE.md)；

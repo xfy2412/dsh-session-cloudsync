@@ -1,6 +1,6 @@
 # 0.1.x 请求瘦身、变更发现与批量聚合
 
-> 状态：设计稿，2026-12-19；2026-12-31 范围调整：P1 读接口接入、批量 header 读取、receipt v2、`remoteAttachmentCount` 快速路径与请求观测已随 plugin 0.1.9 发布；服务端 0.1.7 只实现 `flags` 表与批量 manifest（`POST /v2/sessions/manifests`），代码已实现待发布。`/v2/changes`、设备游标/ack、30 天保留与 `/chain` 均取消，不进入 0.1.x；0.2.0 会话发现改用 `/v3/me` 明文层 + 盒子水位。
+> 状态：设计稿，2026-12-19；2026-12-31 范围调整：P1 读接口接入、批量 header 读取、receipt v2、`remoteAttachmentCount` 快速路径与请求观测已随 plugin 0.1.9 发布；服务端 0.1.7 已发布，只实现 `flags` 表与批量 manifest（`POST /v2/sessions/manifests`）。`/v2/changes`、设备游标/ack、30 天保留与 `/chain` 均取消，不进入 0.1.x；0.2.0 会话发现改用 `/v3/me` 明文层 + 盒子水位。
 > 范围：保持 `/v2`、`PROTOCOL_VERSION = 3` 和旧客户端兼容的增量改动。本文的“changes”是新增的会话变更发现能力，不是设备 API `/v3`；capability 名实现时冻结，暂称 `session-changes`。
 > 关联：[INCREMENTAL-VERIFY](INCREMENTAL-VERIFY.md)、[0.2.0 请求预算增量](../0.2.0/REQUEST-BUDGET.md)、[PROTOCOL](../../architecture/PROTOCOL.md)。
 

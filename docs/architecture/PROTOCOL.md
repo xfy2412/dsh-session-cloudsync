@@ -1,9 +1,9 @@
 # 协议（v2-only）
 
-> 状态（2026-12-30）：服务端 0.1.6、插件 0.1.9；服务端 v2-only，插件走 v2 路径、幂等 append、批量 blob 与 zstd 写入。
+> 状态（2026-12-31）：服务端 0.1.7、插件 0.1.9；服务端 v2-only，插件走 v2 路径、幂等 append、批量 blob 与 zstd 写入。
 > `PROTOCOL_VERSION = 3`，设备 API 只有 `/v2/*`，旧的 `/v1/*` 已全部移除。
 > 变更流 `/v2/changes` 已从服务端移除；历史设计见 [CURSOR-HISTORY](../legacy/plans/CURSOR-HISTORY.md)；
-> 0.1.x 计划以 capability 重新引入会话变更发现（尚未实现，见 [0.1.x 请求预算](../plans/0.1.x/REQUEST-BUDGET.md)）。
+> 0.1.x 不重新引入独立会话变更流；0.2.0 会话发现采用 `/v3/me` 明文层 + 盒子水位，见 [0.1.x 请求预算](../plans/0.1.x/REQUEST-BUDGET.md)。
 > 旧插件请求任何 `/v1/*` 都会得到 404；这是 0.1.0 的破坏性变更。
 >
 > 管理台（`/admin/*`）和初始化向导（`/setup/*`）不属于设备 API，仍然保留。
@@ -36,16 +36,17 @@ GET /health
 {
   "ok": true,
   "server": {
-    "version": "0.1.6",
+    "version": "0.1.7",
     "apiVersions": [2],
     "protocols": [3],
-    "schemaVersion": 6,
+    "schemaVersion": 7,
     "capabilities": [
       "session-summary",
       "conditional-get",
       "idempotent-append",
       "manifest-digest",
       "batches",
+      "batch-manifests",
       "batch-upload",
       "batch-download",
       "zstd-frame",
@@ -58,14 +59,15 @@ GET /health
     "limits": {
       "batchBytes": 8388608,
       "batchBlobs": 64,
-      "blobBytes": 33554432
+      "blobBytes": 33554432,
+      "batchManifestItems": 64,
+      "batchManifestBatches": 256,
+      "batchManifestLimit": 256
     }
   },
   "now": 1790000000000
 }
 ```
-
-> 0.1.7 开发版：`schemaVersion` 升为 7，`capabilities` 新增 `batch-manifests`，`limits` 新增 `batchManifestItems=64`、`batchManifestBatches=256`、`batchManifestLimit=256`。上例为 0.1.6 已发布形状。
 
 > 客户端已为 `plugin-version-sync` 能力预留门控：只有服务端在 `capabilities`
 > 里声明它，插件才会请求 `GET /v2/peers`（设备 token 可见的在线设备名/颜色/最后在线）。

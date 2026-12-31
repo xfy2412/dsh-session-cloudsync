@@ -1,6 +1,6 @@
 {
   "name": "dscs-server",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "private": false,
   "type": "module",
   "description": "DSH Session CloudSync self-hosted server.",

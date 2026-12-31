@@ -1,8 +1,8 @@
 # 0.1.x 计划：兼容增量
 
-> 状态：设计稿，2026-12-20；2026-12-31 文档刷新：插件 0.1.9 已发布；服务端 0.1.7 范围收敛为 `flags` 表与 `POST /v2/sessions/manifests`（`batch-manifests` capability），代码已实现待发布；插件 0.1.10 只接入批量 manifest。`/v2/changes`、设备游标/ack、`/chain` 与 `/chain-digests` 不做。
+> 状态：设计稿，2026-12-20；2026-12-31 文档刷新：插件 0.1.9 已发布；服务端 0.1.7 已发布，范围收敛为 `flags` 表与 `POST /v2/sessions/manifests`（`batch-manifests` capability）；插件 0.1.10 只接入批量 manifest。`/v2/changes`、设备游标/ack、`/chain` 与 `/chain-digests` 不做。
 > 边界：保持设备 API `/v2`、`PROTOCOL_VERSION = 3`，旧客户端继续可用；只新增接口、能力和数据库表，不改现有接口的默认响应形状，不迁移主密钥或内容格式。
-> 发布边界：plugin 0.1.9 已发布，包含全部插件侧工作（P1 读接口/receipt v2 与会话状态分层/hold/composer 修复）；server 0.1.7 只提供 flags 表与批量 manifest；plugin 0.1.10 只接入批量 manifest；0.2.0 做盒子/keybox/独立附件索引等破坏性机制切换，并与 DSH 0.4 接入一起实现兼容代门控；会话发现采用 `/v3/me` 明文层 + 盒子水位。
+> 发布边界：plugin 0.1.9 已发布，包含全部插件侧工作（P1 读接口/receipt v2 与会话状态分层/hold/composer 修复）；server 0.1.7 已发布，提供 flags 表与批量 manifest；plugin 0.1.10 只接入批量 manifest；0.2.0 做盒子/keybox/独立附件索引等破坏性机制切换，并与 DSH 0.4 接入一起实现兼容代门控；会话发现采用 `/v3/me` 明文层 + 盒子水位。
 
 ## 范围
 
