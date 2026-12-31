@@ -1,6 +1,6 @@
 # 读接口接入与同步请求优化记录（2026-12-20）
 
-> 状态：P1 的读接口接入、header 批量读取、receipt v2、尾部批次读取和 `remoteAttachmentCount` 快速路径已随 plugin 0.1.9 发布；`/chain` 全量校验与 P2–P4 服务端能力仍待后续版本。
+> 状态：P1 的读接口接入、header 批量读取、receipt v2、尾部批次读取和 `remoteAttachmentCount` 快速路径已随 plugin 0.1.9 发布；2026-12-31 范围调整：服务端 0.1.7 只做 flags 表与批量 manifest（已实现待发布），不做 changes/chain。
 > 相关计划：[请求预算](../../plans/0.1.x/REQUEST-BUDGET.md)、[增量校验](../../plans/0.1.x/INCREMENTAL-VERIFY.md)、[实施顺序](../../plans/IMPLEMENTATION-ORDER.md)。
 
 ## 结论
@@ -190,12 +190,12 @@ receipt、元数据或附件计数缓存”的完全冷启动是另一种口径�
 
 ## 仍未完成（留给 server 0.1.7 / plugin 0.1.10）
 
-- server 0.1.7 的 `flags` 表尚未实现，计划只用于 0.2.0 迁移阶段标记；旧子代理
+- server 0.1.7 的 `flags` 表已实现（schema v7），只用于 0.2.0 迁移阶段标记；旧子代理
   树字段不做 server 0.1.7 自动回填（当前测试环境已用一次性维护脚本完成）。
-- `/chain`、`/chain-digests` 尚未实现，需要 server 0.1.7；随后由 plugin 0.1.10
-  消费，服务端旧时继续回退完整 manifest。
-- P4 批量 manifest 尚未实现；其他没有回填树字段的旧环境仍可能为每个旧子代理发
-  一次 `/batches` 首页，并发上限只能限峰，不能减少总量。
+- `/chain`、`/chain-digests` 不做；全量校验复用 `/batches` 分页。
+- 批量 manifest 已实现（`POST /v2/sessions/manifests`，`batch-manifests` capability，待发布）；其他没有回填树字段的旧环境仍可能为每个旧子代理发
+  一次 `/batches` 首页，接入批量 manifest 后可减少总量。
+- `/v2/changes`、设备确认游标/ack、30 天保留取消，不进入 0.1.x；0.2.0 使用 `/v3/me` 明文层 + 盒子水位。
 - 完整全局请求节奏控制未做，作为实测驱动的后续项：当前只有 header 引用补读的
   局部并发 4；热态 WAF 峰值 3 次/秒、blob 走批量接口，0.1.9 不以此作为发布门槛。
 - 完全冷启动（含 receipt 也清空）的请求取决于选中会话数和附件数量，不能用热态
@@ -205,14 +205,13 @@ receipt、元数据或附件计数缓存”的完全冷启动是另一种口径�
 
 ## 版本节奏
 
-插件 `0.1.9` → 服务端 `0.1.7`（P2–P4）→ 插件 `0.1.10`。
+插件 `0.1.9` → 服务端 `0.1.7`（flags + 批量 manifest）→ 插件 `0.1.10`。
 
 - 插件 0.1.9 包含全部插件侧工作：P1 读接口/receipt v2 请求优化，以及随同发布的
   [会话状态分层与重构](../../architecture/SESSION-STATE.md)（hold/composer/前端阶段聚合）；
   验收必须在 server 0.1.6 上通过，不依赖 server 0.1.7 API。
-- 服务端 0.1.7 提供 P2–P4 API（`/chain`、changes、批量 manifest）并保持旧插件兼容。
-- 插件 0.1.10 只保留必须消费 server 0.1.7 API 的能力；新接口全部做 capability
-  门控与回退，不混入纯插件侧改动。
+- 服务端 0.1.7 提供 `flags` 表与批量 manifest API，并保持旧插件兼容。
+- 插件 0.1.10 只接入必须消费 server 0.1.7 API 的批量 manifest；新接口做 capability 门控与回退，不混入纯插件侧改动。
 - 0.2.0 只保留必须依赖盒子/keybox/独立附件索引等破坏性新机制的切换。
 
 ## 经验

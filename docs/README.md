@@ -43,7 +43,7 @@
 
 - [ROADMAP](plans/ROADMAP.md)：当前阶段与后续优先级。
 - [实施顺序](plans/IMPLEMENTATION-ORDER.md)：0.1.x → 0.2.0 的阶段、依赖和门禁。
-- [0.1.x 计划](plans/0.1.x/README.md)：兼容增量；后续服务端变更发现、批量 manifest、链校验与插件 0.1.10 接入。
+- [0.1.x 计划](plans/0.1.x/README.md)：兼容增量；服务端 0.1.7 只做 flags 表与批量 manifest，插件 0.1.10 只接入批量 manifest；变更流与 chain 已取消。
 - [0.1.x 请求预算](plans/0.1.x/REQUEST-BUDGET.md)、[增量校验](plans/0.1.x/INCREMENTAL-VERIFY.md)、[服务端 flags 表](plans/0.1.x/SERVER-FLAGS.md)、[大文件拆分](plans/0.1.x/FILE-SPLIT.md)。
 - [0.2.0 计划](plans/0.2.0/README.md)：盒子、keybox、独立附件索引、DSH 0.4 支持与 workspace 语义切换。
 

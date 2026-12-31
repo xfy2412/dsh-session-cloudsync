@@ -1,6 +1,6 @@
 # 0.1.x 增量前缀校验
 
-> 状态：设计稿，2026-12-20；2026-12-30 文档刷新：插件侧 receipt v2 与尾部批次读取已随 plugin 0.1.9 发布（0.1.9 同时包含会话状态分层/hold 修复）；`/chain`、`/chain-digests` 尚未实现，全量校验暂时回退完整 manifest。
+> 状态：设计稿，2026-12-20；2026-12-31 范围调整：插件侧 receipt v2 与尾部批次读取已随 plugin 0.1.9 发布；`/v2/sessions/:id/chain` 与 `/chain-digests` 不做，全量校验改为复用现有 `/batches` 分页（逐页校验并带 `expectedManifestDigest`）；摘要接口留待实测后另行决定。
 > 范围：只新增服务端读取能力和客户端 receipt v2，不升协议、不改现有 manifest 默认形状；旧插件继续走完整 manifest/全前缀校验。
 > 关联：[REQUEST-BUDGET](REQUEST-BUDGET.md)、[PROTOCOL](../../architecture/PROTOCOL.md)。
 
@@ -56,20 +56,17 @@
 - 用户显式要求校验完整性；
 - 服务端/客户端检测到链格式或批次边界异常，继续使用 receipt 不安全时。
 
-全量校验不依赖完整 manifest。服务端提供只读端点：
+全量校验不依赖完整 manifest，也不新增 `/chain`。复用现有只读分批接口：
 
 ```text
-GET /v2/sessions/:id/chain?from=<index>&limit=<n>
-→ [{ "index": 1, "seqFrom": 0, "seqTo": 43 }, …]
-
-GET /v2/sessions/:id/chain-digests?block=64&fromBlock=0
-→ [{ "first": 1, "last": 64, "digest": "…" }, …]
+GET /v2/sessions/:id/batches?from=<index>&limit=<n>&expectedManifestDigest=<digest>
+→ { batches: [{ index, seqFrom, seqTo, chainHash, ... }], batchCount, revision, manifestDigest }
 ```
 
-- 客户端按边界本地重算帧哈希，再与服务端分块摘要比对；
-- `digest = sha256(stableStringify([[seqFrom, seqTo, chainHash], …]))`，块内按帧序；
-- 摘要一致即可跳过该段密文；不一致再取该块的 `chain` 明细和批次密文逐事件比对；
-- 先落 `/chain`，再补 `/chain-digests`；两者语义一致，客户端不需要改变判定逻辑。
+- 客户端按 `from`/`limit` 分页读取全部帧引用（`limit` 上限 1000），拿到每帧的 `seqFrom`/`seqTo`/`chainHash`；按边界本地重算帧哈希并逐帧比对；
+- 每页沿用 `expectedManifestDigest` 防止跨 revision 拼接；不一致按既有对账/冲突流程处理；
+- 每页只拿引用，不拿 blob；仍需密文时按需走批量 blob 读取；
+- `/chain-digests` 只作为未来测量后的优化候选，不在 0.1.7 实现；当前不做块摘要服务端接口。
 
 ## 5. receipt 作废
 
@@ -77,19 +74,16 @@ GET /v2/sessions/:id/chain-digests?block=64&fromBlock=0
 
 ## 6. 兼容与容量
 
-- 新端点和 receipt 字段都由 capability 门控（暂称 `incremental-verify`）；服务端没有该能力时，客户端继续用现有完整 manifest/全前缀路径；
+- 新能力由现有 `batches` capability 覆盖；不需要新增 `incremental-verify` 能力。服务端没有 `batches` 时，客户端继续用现有完整 manifest/全前缀路径；
 - 不修改 `/v2/sessions/:id/manifest` 的现有默认形状，不要求旧客户端理解 receipt v2；
-- `/chain` 与 `/chain-digests` 只返回链边界或摘要，不返回批次密文；客户端仍需按需下载 blob；
-- 分块摘要块大小（暂定 64）和哈希输入是否包含 `index` 待实现时实测确认；
 - 旧 manifest 端点保留给旧客户端和显式全量校验；0.1.x 不启用 manifest 默认 head-only。
 
 ## 7. 实施顺序
 
-1. 服务端 `/v2/sessions/:id/chain` 与 `/chain-digests`，沿用现有鉴权和会话读取路径；
-2. 插件 receipt v2 持久化、锚点命中跳过校验、增量批次校验；
+1. 服务端不再新增链接口；客户端全量校验复用现有 `/batches` 分页；
+2. 插件 receipt v2 持久化、锚点命中跳过校验、增量批次校验（已随 0.1.9 发布）；
 3. 全量校验触发条件和 receipt 作废；
-4. 与 changes 消费/快照回退衔接；
-5. 覆盖无变化、只追加新帧、本地截断/改写、`replace`、生命周期变化、旧服务端回退等测试。
+4. 覆盖无变化、只追加新帧、本地截断/改写、`replace`、生命周期变化、旧服务端回退等测试。
 
 ## 8. 当前实现状态
 
@@ -104,4 +98,4 @@ GET /v2/sessions/:id/chain-digests?block=64&fromBlock=0
 - 带附件的会话在 receipt v2 带有 `remoteAttachmentCount`、且本地去重附件数不超过它时，
   跳过历史附件索引覆盖扫描；字段缺失、数量超过缓存值或检查失败时，回退完整 manifest
   的原始覆盖检查，确认当前本地附件全部已覆盖后写入实际覆盖数量；
-- `/chain` / `/chain-digests` 尚未实现：server 0.1.7 提供链接口，随后由只消费 server 0.1.7 API 的 plugin 0.1.10 接入；不阻塞 plugin 0.1.9。
+- `/chain` / `/chain-digests` 明确不做；server 0.1.7 不提供此接口。plugin 0.1.10 若需要全量校验，继续复用 `/batches` 分页。

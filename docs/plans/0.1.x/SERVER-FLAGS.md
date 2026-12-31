@@ -1,6 +1,6 @@
 # 服务端一次性 flags 表（0.1.7 计划）
 
-> 状态：设计稿，2026-12-20。尚未实现。属于 server 0.1.7 的共用基础设施，不改变设备协议。
+> 状态：已实现（2026-12-31，`packages/server/src/db.ts` 的 schema v7）。属于 server 0.1.7 的共用基础设施，不改变设备协议。
 
 ## 目的
 
@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS flags (
   主密钥、明文附件或完整敏感数据；
 - `updated_at`：写入时间（Unix 毫秒）。
 
-表随 server 0.1.7 的 schema 迁移加入（预计 `SERVER_SCHEMA_VERSION` 6 → 7），
+表随 server 0.1.7 的 schema 迁移加入（`SERVER_SCHEMA_VERSION` 6 → 7），
 沿用现有迁移前的 `db.sqlite.bak-v<旧版本>-*` 备份流程。与 `meta` 表的职责区分：
 `meta` 继续保存 revision、管理密码哈希等运行状态；`flags` 只保存一次性动作标记。
 已有 `meta.session_events_backfill` 可在迁移时转入 `flags`，具体兼容细节在实现时冻结。

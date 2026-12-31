@@ -65,6 +65,8 @@ GET /health
 }
 ```
 
+> 0.1.7 开发版：`schemaVersion` 升为 7，`capabilities` 新增 `batch-manifests`，`limits` 新增 `batchManifestItems=64`、`batchManifestBatches=256`、`batchManifestLimit=256`。上例为 0.1.6 已发布形状。
+
 > 客户端已为 `plugin-version-sync` 能力预留门控：只有服务端在 `capabilities`
 > 里声明它，插件才会请求 `GET /v2/peers`（设备 token 可见的在线设备名/颜色/最后在线）。
 > 当前服务端已实现该接口与能力。
@@ -94,6 +96,7 @@ GET /health
 | POST | `/v2/sync/lease` | 申请/续租全局单写者租约 |
 | DELETE | `/v2/sync/lease` | 释放全局租约 |
 | GET | `/v2/sessions` | 全量会话快照（keyset 分页） |
+| POST | `/v2/sessions/manifests` | 批量读取摘要与批次引用页（0.1.7+，`batch-manifests` capability） |
 | GET | `/v2/sessions/:id/summary` | 会话摘要（ETag） |
 | GET | `/v2/sessions/:id/manifest` | 完整 manifest |
 | GET | `/v2/sessions/:id/batches` | 批次引用分页 |
@@ -105,6 +108,8 @@ GET /health
 | GET | `/v2/vault/stream/:writer` | 某 writer 的 Vault 记录索引 |
 
 设备对象含可选 `color`（`#rrggbb`），由服务端在创建时分配并持久化；改名不变，管理台历史与热力图共用。
+
+非 API 文本声明：`GET /robots.txt` 与 `GET /llms.txt` 返回纯文本抓取策略（`Disallow: /`，`Content-Signal: search=no, ai-train=no, ai-input=no`）；管理台/初始化页及其重定向响应带 `X-Robots-Tag: noindex, nofollow, noarchive, nosnippet, noimageindex, noai, noimageai`。
 
 ## 会话快照
 
@@ -179,6 +184,32 @@ GET /v2/sessions/:id/batches?from=<index>&limit=<n>&expectedManifestDigest=<dige
   服务端内部仍叫 `frames`，响应时由 `withBatchFields` 改名）。
 - `batches` 响应包含 `manifestDigest`、`revision`、`batchCount` 与本页的 `batches`；`from` 默认 0、`limit` 默认 500（上限 1000）。
 - 若传入 `expectedManifestDigest` 且与当前 manifest 不符，返回 `409 conflict`，不要拼接不同 revision 的页。
+
+### 批量 manifest（0.1.7+）
+
+```http
+POST /v2/sessions/manifests
+```
+
+请求体：
+
+```json
+{
+  "items": [
+    { "sessionId": "session-a", "from": 0, "limit": 64, "expectedManifestDigest": "…" }
+  ]
+}
+```
+
+- `items` 为 1–64 项；`from` 默认 0；`limit` 默认 64、最大 256；`expectedManifestDigest` 可选；
+- 不返回 blob 内容，只返回摘要和批次引用；服务端一次最多返回 256 个帧引用；
+- 响应 `value: { items, returnedBatches }`，`items` 与请求顺序一致，每项包含：
+  - `sessionId`、`status`（`ok`/`missing`/`conflict`/`deferred`）、`from`、`limit`；
+  - `batches`、`hasMore`、`nextFrom`；
+  - 会话存在时的 `summary`、`batchCount`、`revision`、`manifestDigest`；
+  - `conflict` 时有 `error: { code: 'conflict', message }`；
+- `missing`：没有该会话；`conflict`：该会话的 `expectedManifestDigest` 不匹配，不返回页；`deferred`：本次总帧预算已用完，`nextFrom` 回到该项 `from`，由客户端重试；
+- 不要求跨项原子；单项失败不影响其他项；旧服务端没有 `batch-manifests` 时插件回退逐会话读取。
 
 ## 租约与 append
 

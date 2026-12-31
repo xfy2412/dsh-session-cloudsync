@@ -73,18 +73,14 @@
 
 ## 3. 未实现 / 计划
 
-### 服务端 0.1.7（计划中，兼容增量 API）
+### 服务端 0.1.7（代码已实现，待发布）
 
 - 通用 `flags(key, value, updated_at)` 表，供 0.2.0 迁移阶段标记；不做旧子代理树字段自动回填；
-- `/v2/sessions/:id/chain` 与 `/chain-digests` 全量链接口；
-- 会话变更发现、设备确认游标、`/v2/changes`、快照 revision 与保留清理；
-- `POST /v2/sessions/manifests` 批量 manifest；
+- `POST /v2/sessions/manifests` 批量 manifest（逐项摘要与批次引用页、逐项状态、总量上限、`batch-manifests` capability）；
 - 保持旧插件兼容，不改现有接口默认形状和 `/v2` 协议版本。
 
 ### 插件 0.1.10（计划中，只消费 server 0.1.7 API）
 
-- 接入 `/chain` / `/chain-digests` 做可信增量校验；
-- 接入 changes 发现与 `changesCursor` 持久化/确认/过期回退；
 - 接入批量 manifest（多会话导入/首次同步）；
 - 所有新接口做 capability 门控，旧服务端回退现有路径。
 
@@ -96,6 +92,7 @@
 - 独立附件索引表、旧帧绑定索引转换和旧索引清理；
 - 自部署服务端管理台在浏览器内解锁账号盒子；
 - 支持 DSH 0.4：运行时支持从首个包含 `environment/change` 的 `0.4.0-alpha.1` 起，旧 DSH 保留最小可加载闸门和兼容性弹窗；盒子保留轻量远端工作区节点；服务端 0.2.0 因盒子/索引取代旧会话清单字段而启用 `/v3`，并停止支持无法使用 `/v3` 的旧插件，不维护逐会话最低版本。详见 [DSH 0.4 支持计划](0.2.0/DSH-0.4-SUPPORT.md)。
+- 会话发现采用 `/v3/me` 明文层（服务端权威状态）+ 盒子密文层（会话树及水位），不再引入独立的 session changes 日志、游标或 ack；独立附件索引的发现方式与附件索引表一起后续设计。
 
 ### 暂缓或非目标
 
@@ -106,6 +103,7 @@
 - 服务端解密预览（需允许服务器解密，当前未实现）；
 - 停止旧客户端或升级旧插件：0.1.x 不做；0.2.0 按已定的 `/v3` 硬边界执行；
 - 公共多租户公益服：不在当前仓库范围，独立部署只共享插件对接协议；同一协议内需要并存多个插件/DSH 世代的服务端（公益服是可能场景）的能力上报与逐会话格式门控见 [跨版本会话兼容](../dsh/SESSION-FORMAT-COMPATIBILITY.md)。该能力与 DSH 0.4 接入绑定在 0.2.0 实现，不进入 0.1.x，也不改变 0.2.0 服务端只使用 `/v3` 的决定。
+- 会话变更流 `/v2/changes`、设备游标/ack/保留清理、`/v2/sessions/:id/chain` 与 `/chain-digests`：0.1.x 不实现；0.2.0 改用 `/v3/me` 明文层 + 盒子水位，独立附件索引的发现方式随附件索引表设计。
 
 ## 4. 当前优先级
 
@@ -124,7 +122,7 @@
 |---|---|---|
 | **M0** | 外部写入会话 + `attachSession` 的免重启可见性实验，含全链路刷新验证 | 同步引擎写入后仍走 `sessionPersistence`、`attachSession`、投影预热与客户端刷新；实验和独立控制台留在 `tests/m0/`，可用 `pnpm dev:console` 启动 M0 控制台；结论见 [tests/m0/README.md](../../tests/m0/README.md) |
 | **M1** | 骨架 + `shared`：帧/封帧/加密、协议类型、真实会话夹具、官方校验器 | shared 帧工具与校验器仍在；同步链后来改为“事件批次”，帧工具保留给本地导出/兼容 |
-| **M2** | 自部署服务端：设备 token、blob/manifest、租约、append、墓碑、会话快照、批量 blob、zstd、配额、管理台与首次初始化 | 现行服务端基础；设备 API 为 v2-only（`PROTOCOL_VERSION=3`）；旧 `/v2/changes` 已移除，重新引入见服务器 0.1.7 计划 |
+| **M2** | 自部署服务端：设备 token、blob/manifest、租约、append、墓碑、会话快照、批量 blob、zstd、配额、管理台与首次初始化 | 现行服务端基础；设备 API 为 v2-only（`PROTOCOL_VERSION=3`）；旧 `/v2/changes` 已移除，0.1.x 不恢复，0.2.0 使用 `/v3/me` 明文层 + 盒子水位 |
 | **M3** | 插件同步 MVP：枚举、推送/拉取、免重启 ingest、手动触发/状态、断网降级、开放尾与 `safeThroughSeq`、apply journal | 现行同步核心；持久化边界探针留在 `tests/m3/`，结论见 [tests/m3/README.md](../../tests/m3/README.md) |
 | **M4** | 设置、可靠性与客户端防护：A–E 工作项（见 5.4） | 主要项已实现；历史清单与推理见 [M4-PLAN](../legacy/plans/M4-PLAN.md)；其中 A1–A5 是 Host/控制器可靠性，B1–B5 是配置/凭据/设置与首启，C1–C6 是客户端防护与气泡，D1–D5 是故障演练，E1–E3 是收口 |
 | **M5** | 公共多租户公益服 | 不在当前仓库范围；独立 package/部署只共享插件对接协议 |
@@ -176,7 +174,7 @@
 - [SYNC-SAFETY.md](../sync/SYNC-SAFETY.md)：开放尾、安全边界、拉取原子性、写句柄占用与客户端防护。
 - [RECONCILE.md](../sync/RECONCILE.md)：会话身份、raw 前缀校验、默认不选的根会话白名单与冲突/忽略流程。
 - [CWD.md](../architecture/CWD.md)：header canonical、事件 raw、接收端 cwd 修正。
-- [0.1.x 计划](0.1.x/README.md)：请求瘦身、会话变更发现、批量 manifest 与增量前缀校验（兼容 v2）。
+- [0.1.x 计划](0.1.x/README.md)：请求瘦身与批量 manifest（兼容 v2）。
 - [READ-API-ADOPTION.md](../records/0.1.x/READ-API-ADOPTION.md)：读接口接入、receipt v2 与热态验证记录。
 - [INCREMENTAL-VERIFY.md](0.1.x/INCREMENTAL-VERIFY.md)：receipt v2 与增量前缀校验设计。
 - [SERVER-FLAGS.md](0.1.x/SERVER-FLAGS.md)：一次性服务端动作标记与 0.2.0 迁移复用。

@@ -300,7 +300,7 @@ type SessionResolution =
    “关闭会话后释放写句柄”的过时说法；
 7. 删除旧字段并补测试。
 
-不和服务端 0.1.7 API、changes、批量 manifest 混在一起；那些留给 plugin 0.1.10。
+不和服务端 0.1.7 API（`flags`、批量 manifest）混在一起；批量 manifest 的插件接入留给 plugin 0.1.10。
 
 ## 12. 测试矩阵
 
@@ -320,6 +320,6 @@ type SessionResolution =
 ## 13. 非目标
 
 - 不改服务端协议、存储或会话内容；
-- 不在本重构中实现 `/changes`、批量 manifest、`/chain`、盒子或附件索引清单；
+- 不在本重构中实现 `/changes`、`/chain`、盒子或附件索引清单；批量 manifest 在服务端 0.1.7 单独实现，插件接入留给 0.1.10；
 - 不做自动合并、覆盖远端、强制解锁官方写句柄；
 - 不保留旧客户端/旧字段双轨兼容。

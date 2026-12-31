@@ -1,9 +1,9 @@
 # 实施顺序（0.1.x → 0.2.0）
 
-> 状态：计划稿，2026-12-20；2026-12-30 文档刷新：插件 0.1.9 已发布，包含全部插件侧代码改动（P1 读接口/receipt v2、三层状态/hold/composer、客户端气泡/分块/错误清理、工具链/笔记/设备修复、运行时兼容闸门骨架）；完整全局请求节奏控制仍按实测后另行决定，不属于 0.1.9 发布门槛；服务端 0.1.7（P2–P4 等）及之后的 0.1.10/0.2.0 尚未实现；兼容代门控与 DSH 0.4 接入绑定在 0.2.0。
+> 状态：计划稿，2026-12-20；2026-12-31 文档刷新：插件 0.1.9 已发布；服务端 0.1.7 范围收敛为 `flags` 表与批量 manifest，代码已实现待发布；`/chain`、changes 游标和确认机制不做；插件 0.1.10 只接入批量 manifest；0.2.0 尚未实现。完整全局请求节奏控制仍按实测后另行决定。
 > 先交付 0.1.x 的兼容增量，再做 0.2.0 的格式与语义切换。每一步都保留旧服务端回退或回滚空间。
 > 基线实测见 [0.1.x 请求基线](../records/0.1.x/BASELINE-2026-12-19.md)。
-> 版本边界（2026-12-30）：plugin 0.1.9 已发布，包含全部插件侧改动（P1 读接口/receipt v2，以及提前合入的会话状态分层/hold/composer/前端阶段聚合），已在 server 0.1.6 上验证；server 0.1.7 提供 P2–P4 API；plugin 0.1.10 只保留必须依赖 server 0.1.7 API 的功能；0.2.0 做盒子/keybox/独立附件索引等破坏性机制切换，并与 DSH 0.4 接入一起实现兼容代门控。
+> 版本边界（2026-12-31）：plugin 0.1.9 已发布；server 0.1.7 只提供 `flags` 表与 `POST /v2/sessions/manifests`（`batch-manifests` capability），不改现有接口默认形状；plugin 0.1.10 只保留批量 manifest 接入；`/v2/changes`、设备游标/ack、`/chain`、`/chain-digests` 不在 0.1.x 实现。0.2.0 做盒子/keybox/独立附件索引等破坏性机制切换，并与 DSH 0.4 接入一起实现兼容代门控；会话发现采用 `/v3/me` 明文层 + 盒子水位。
 
 ## 原则
 
@@ -34,7 +34,7 @@
 - 加入 receipt v2 的增量校验，按需读取尾部批次；
 - 补齐请求计数：区分 manifest、summary、batches、blob、append、lease、health、me。
 - 2026-12-19 已实现首个增量：元数据缓存不再因 push 后的 inventory 失效被清空；规划补读 header 走已有摘要 + `/batches` 首页（旧服务端回退 manifest）；并发 `/health` 能力检查合并；header blob 改用批量 blob 读取；规划批次引用补读并发上限为 4。记录见 [读接口接入记录](../records/0.1.x/READ-API-ADOPTION.md)。
-- 2026-12-19 已实现 receipt v2 与尾部批次读取：持久化 `verifiedThroughSeq` / `verifiedThroughBatchIndex` / `remoteBatchCount`；稳定远端跳过前缀校验，变化时从已验证帧起读取批次页；无 `/chain` 时全量校验回退 manifest。
+- 2026-12-19 已实现 receipt v2 与尾部批次读取：持久化 `verifiedThroughSeq` / `verifiedThroughBatchIndex` / `remoteBatchCount`；稳定远端跳过前缀校验，变化时从已验证帧起读取批次页；全量校验复用现有 `/batches` 分页，不新增 `/chain`。
 - 已随 plugin 0.1.9 发布 [会话状态分层与重构](../architecture/SESSION-STATE.md)：`plan.*`/`exec.*`/`resolution.*` 分层、plan 期 remoteAhead 与 composer 禁用、hold 接线/显式错误、pull 优先与按会话释放；同样是纯插件侧改动，不依赖 server 0.1.7。
 
 验收：同一场景下总请求数和峰值明显下降；不再出现同一轮内同一会话 manifest/header 双读；旧服务端、旧插件兼容路径通过；WAF 关闭时与基线对比，WAF 开启时按现有规则做冒烟检查，若仍触发限流则继续从插件侧处理。
@@ -51,37 +51,27 @@
 - 首个实际用途预计是 0.2.0 迁移阶段标记；事务失败回滚且不写完成标记，详见
   [服务端一次性 flags 表](0.1.x/SERVER-FLAGS.md)。
 
-### P2：chain 读取
-
-- 服务端新增 `/v2/sessions/:id/chain` 与 `/chain-digests`；
-- 插件只在没有 receipt、本地截断/改写、格式或生命周期变化等需要全量校验时使用；
-- 不改变完整 manifest 的默认形状，旧客户端继续走原路径。
-
-验收：全量校验不再读取完整 manifest；链边界/摘要与本地重算一致；旧服务端回退正常。
-
-### P3：会话变更发现
-
-- 服务端新增 `session_changes`、设备确认游标、`/v2/changes`、快照 revision 和 30 天保留清理；
-- 先冻结游标确认机制，不能把服务端当前水位当下一页游标；
-- 插件持久化 `changesCursor`，实现消费确认和 `stale` 回退；
-- changes 只发现服务端可见会话状态，不混入工作区名称、标题、父子关系或本机 DSH id；
-- 服务端控制台的归档、恢复、移除、重置、彻底清理也进入变更流。
-
-验收：分页不漏、不重复推进；水位/30 天/吊销设备/游标过期场景通过；快照与 changes 衔接无漏项；旧插件不受影响。
-
-### P4：批量 manifest
+### P2：批量 manifest（server 0.1.7 / plugin 0.1.10）
 
 - 服务端新增 `POST /v2/sessions/manifests`，按会话分页返回引用，不返回 blob；
 - 客户端只在多会话导入或首次同步时使用，单会话变化仍走单条接口；
-- 保持总对象数、总字节和时间上限，逐项返回状态和分页位置；
-- 如果 P1 复测表明首次同步的逐会话 manifest/header 仍是主要突发，把本阶段提前到 P2/P3 之前或并行做。
+- 每项返回 `summary`、`batches`、`hasMore`/`nextFrom`；逐项状态支持 `ok`/`missing`/`conflict`/`deferred`；
+- 请求最多 64 项，每项 `limit` 默认 64、最大 256，单次响应最多返回 256 个帧引用，超出预算的项返回 `deferred`；
+- 支持每项 `expectedManifestDigest`；不一致返回 `conflict`，不返回过期页；
+- 服务端通过 `/health` 的 `batch-manifests` capability 声明；旧服务端回退逐会话 `/summary`+`/batches`。
 
 验收：多会话导入的请求数下降，逐项失败不影响其他项，旧服务端回退为逐会话读取。
 
-### P5：按测量决定候选
+### 已取消 / 暂缓
+
+- `/v2/changes`、`session_changes`、设备确认游标/ack、30 天变更保留：不做；0.2.0 会话发现改用 `/v3/me` 明文层 + 盒子会话树水位；
+- `/v2/sessions/:id/chain` 与 `/chain-digests`：不新增；全量校验复用 `/batches` 分页；
+- 独立附件索引的发现字段与附件索引表一起在 0.2.0 设计，不在 0.1.7 增加附件数量/修订字段。
+
+### P3：按测量决定候选
 
 - 批量摘要、批量 blob 存在性、单会话元数据包、长轮询、批量索引登记；
-- 只有 P1–P4 后的测量显示对应请求仍是瓶颈时才做。
+- 只有 P1–P2 后的测量显示对应请求仍是瓶颈时才做。
 
 ### 0.1.x 完成条件
 

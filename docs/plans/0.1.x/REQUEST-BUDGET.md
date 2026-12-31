@@ -1,6 +1,6 @@
 # 0.1.x 请求瘦身、变更发现与批量聚合
 
-> 状态：设计稿，2026-12-19；2026-12-30 文档刷新：P1 读接口接入、批量 header 读取、receipt v2、`remoteAttachmentCount` 快速路径与请求观测已随 plugin 0.1.9 发布；服务端 P2–P4 与 P5 候选尚未实现。
+> 状态：设计稿，2026-12-19；2026-12-31 范围调整：P1 读接口接入、批量 header 读取、receipt v2、`remoteAttachmentCount` 快速路径与请求观测已随 plugin 0.1.9 发布；服务端 0.1.7 只实现 `flags` 表与批量 manifest（`POST /v2/sessions/manifests`），代码已实现待发布。`/v2/changes`、设备游标/ack、30 天保留与 `/chain` 均取消，不进入 0.1.x；0.2.0 会话发现改用 `/v3/me` 明文层 + 盒子水位。
 > 范围：保持 `/v2`、`PROTOCOL_VERSION = 3` 和旧客户端兼容的增量改动。本文的“changes”是新增的会话变更发现能力，不是设备 API `/v3`；capability 名实现时冻结，暂称 `session-changes`。
 > 关联：[INCREMENTAL-VERIFY](INCREMENTAL-VERIFY.md)、[0.2.0 请求预算增量](../0.2.0/REQUEST-BUDGET.md)、[PROTOCOL](../../architecture/PROTOCOL.md)。
 
@@ -15,7 +15,9 @@
 
 非目标：帧表迁移、盒子、keybox、独立附件索引、主密钥迁移、旧客户端退役。
 
-## 2. 会话变更发现
+## 2. 会话变更发现（已取消，仅保留历史设计）
+
+> 2026-12-31 决策：不做 append-only changes、全局 revision cursor、设备确认游标或保留清理。0.2.0 通过 `/v3/me` 的明文权威状态和盒子密文中的会话水位完成发现。以下 §2.1–§2.3 只保留早期设计记录，不是实现计划。
 
 服务端维护账号级（当前自部署为单账号/单 dataset）的单调变更顺序。发现流与内容事件 `seq`、批次序号、receipt 校验位分离；同一次会话状态变化在同一个事务内写完数据行和变更行。
 
@@ -77,7 +79,12 @@
 
 ### 4.2 0.1.x 要做的批量接口
 
-- **批量 manifest**：`POST /v2/sessions/manifests`（路径草案，capability 暂称 `batch-manifests`）。请求包含多个会话 ID 及每会话分页参数，响应逐项返回 summary、批次引用页和下一页位置；只返回引用，不返回 blob 内容。禁止用长 GET query 传任意长度 ID 列表。
+- **批量 manifest**：`POST /v2/sessions/manifests`（capability `batch-manifests`）。
+  - 请求体 `{ items: [{ sessionId, from?, limit?, expectedManifestDigest? }] }`，`items` 1–64 项；`from` 默认 0；`limit` 默认 64、最大 256；
+  - 每项返回 `sessionId`、`status`（`ok`/`missing`/`conflict`/`deferred`）、`summary`（存在时）、`batches`、`batchCount`、`revision`、`manifestDigest`、`hasMore`、`nextFrom`；
+  - 单次响应最多返回 256 个帧引用；预算用完后后续项为 `deferred`，`nextFrom` 指向该项起始位置，客户端应从该项重试；
+  - 每项可带 `expectedManifestDigest`；摘要不符返回 `conflict`（不返回该页）；单项失败不影响其他项；
+  - 只返回引用，不返回 blob 内容；禁止用长 GET query 传任意长度 ID 列表。
 - **批量 blob**：沿用现有上传/下载接口，按现有总字节和条数上限执行；附件、索引和帧密文都走这套。
 - **单条回退**：批量接口失败或服务端无 capability 时，逐会话调用现有摘要/批次接口。
 
@@ -116,10 +123,10 @@
 
 ## 5. 预算目标
 
-- 稳定无变化：1 次轻量 changes；
-- 单会话变化：changes + 该会话批次引用页 + 按需批量 blob；不读取完整 manifest；
-- 多会话导入：changes（如需要）+ 批量 manifest + 批量 blob；
-- 发现响应和单页批量响应都受总字节限制（沿用约 32 KiB 发现、约 64 KiB 批次页的目标，具体阈值实现时压测确认）；
+- 稳定无变化：继续使用现有 `/v2/sessions` 快照与 receipt v2，不引入 changes；
+- 单会话变化：会话摘要/批次引用页 + 按需批量 blob；不读取完整 manifest；
+- 多会话导入：批量 manifest + 批量 blob；
+- 批量 manifest 受 64 项、单次最多 256 个帧引用和现有请求体限制；其他单页批量响应按下文通用批量原则限制；
 - 限流/配额仍按请求和设备/账号执行，批量按项计数。
 
 ## 6. 公开服务请求约束
@@ -135,18 +142,15 @@
 
 > 完整阶段、门禁和 0.2.0 顺序见 [实施顺序](../IMPLEMENTATION-ORDER.md)；本次基线已记录在 [BASELINE-2026-12-19](../../records/0.1.x/BASELINE-2026-12-19.md)。
 
-1. 基线与埋点：已建立 2026-12-19 单轮全量同步基线；后续保留每轮 runId 和 endpoint 模板计数；
-2. 插件侧先做同轮去重、并发/速率控制，再使用 `/summary` + `/batches` 和 receipt 增量校验；旧服务端缺少接口时回退缩略；
-3. 服务端新增 `session_changes`、设备确认游标、`GET /v2/changes`、快照 revision 和保留清理；不修改现有会话接口默认形状；
-4. 插件持久化 `changesCursor`，消费确认和 `stale` 回退；旧插件不调用；
-5. 落 `POST /v2/sessions/manifests`；若 P1 复测后首次同步的逐会话读取仍是主要突发，提前到 changes 之前；
-6. 测试覆盖分页、游标确认、保留、吊销设备、快照衔接、墓碑/存档/恢复/移除/重置和旧服务端回退。
+1. 基线与埋点：已建立 2026-12-19 单轮全量同步基线；保留每轮 runId 和 endpoint 模板计数；
+2. 插件侧 P1 已完成：同轮去重、`/summary` + `/batches`、receipt v2 与请求观测，随 plugin 0.1.9 发布；
+3. 服务端 0.1.7 已实现 `flags` 表（schema v7）与 `POST /v2/sessions/manifests`，不修改现有接口默认形状；
+4. 插件 0.1.10 只接入批量 manifest 与旧服务端回退；
+5. 测试覆盖批量 manifest 的分页、逐项缺失/冲突、总帧预算、参数校验和旧服务端回退；不覆盖已取消的 changes/chain。
 
 ## 8. 待定
 
-- 能力名、游标确认方式和清理任务触发点；
-- schema 表名/字段名、schema 版本号；
-- 发现响应上限、批量 manifest 上限与精确路径；
+- 批量 manifest 的后续上限调整（当前 64 项、每项默认 64/最大 256、单次总预算 256 已实现）；
 - 批量摘要、blob 存在性、单会话元数据包、长轮询是否进入 0.1.x；
 - 限流阈值、压缩策略（服务端或反代）与 WAF 联调范围；
-- 多 dataset 场景下 revision 的单调范围（当前单 dataset）。
+- 多 dataset 场景（当前单 dataset）。
