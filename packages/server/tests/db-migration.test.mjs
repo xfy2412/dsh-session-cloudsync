@@ -45,7 +45,7 @@ function createV2Database(dir) {
   raw.close()
 }
 
-test('数据库迁移：v2 → v6 保留会话/墓碑并新增 Vault、幂等表、删除列与历史表，重建瞬时租约', () => {
+test('数据库迁移：v2 → v7 保留会话/墓碑并新增 Vault、幂等表、删除列与历史表，重建瞬时租约', () => {
   const dir = tempDir()
   try {
     createV2Database(dir)
@@ -126,7 +126,7 @@ test('数据库迁移：v3 → v6 只新增幂等/历史表，不动旧数据', 
   }
 })
 
-test('数据库迁移：新库直接创建 v6', () => {
+test('数据库迁移：新库直接创建 v7 并包含 flags 表', () => {
   const dir = tempDir()
   try {
     const db = openDatabase(dir)
@@ -135,6 +135,7 @@ test('数据库迁移：新库直接创建 v6', () => {
       assert.equal(version.user_version, SERVER_SCHEMA_VERSION)
       assert.ok(db.handle.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='sessions'").get())
       assert.ok(db.handle.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='append_requests'").get())
+      assert.ok(db.handle.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='flags'").get())
     } finally {
       db.close()
     }
@@ -191,7 +192,7 @@ test('数据库迁移：旧帧结构拒绝自动迁移，不删表', () => {
   }
 })
 
-test('v5 → v6 从 append_requests 回填会话历史', () => {
+test('v5 → v7 从 append_requests 回填会话历史', () => {
   const dir = tempDir()
   try {
     const first = openDatabase(dir)
@@ -222,5 +223,30 @@ test('v5 → v6 从 append_requests 回填会话历史', () => {
     }
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
+  }
+})
+
+test('v6 → v7 新增 flags 表并保留已有数据与备份', () => {
+  const dir = tempDir()
+  try {
+    const first = openDatabase(dir)
+    first.handle.exec("INSERT INTO meta (key, value) VALUES ('existing', 'keep')")
+    first.handle.exec('DROP TABLE flags')
+    first.handle.exec('PRAGMA user_version = 6')
+    first.close()
+
+    const db = openDatabase(dir)
+    try {
+      assert.equal(db.handle.prepare('PRAGMA user_version').get().user_version, SERVER_SCHEMA_VERSION)
+      const columns = db.handle.prepare('PRAGMA table_info(flags)').all().map((row) => row.name)
+      assert.deepEqual(columns, ['key', 'value', 'updated_at'])
+      const row = db.handle.prepare("SELECT value FROM meta WHERE key = 'existing'").get()
+      assert.equal(row.value, 'keep')
+      assert.ok(readdirSync(dir).some((name) => name.startsWith('db.sqlite.bak-v6-')))
+    } finally {
+      db.close()
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
   }
 })

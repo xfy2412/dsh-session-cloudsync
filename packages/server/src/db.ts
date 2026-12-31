@@ -19,7 +19,7 @@ import { DatabaseSync } from 'node:sqlite'
 export const DEFAULT_DATASET = 'default'
 
 /** 当前库结构版本；结构有破坏性变化时递增。 */
-export const SERVER_SCHEMA_VERSION = 6
+export const SERVER_SCHEMA_VERSION = 7
 
 const SCHEMA_VERSION = SERVER_SCHEMA_VERSION
 
@@ -27,6 +27,12 @@ const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS flags (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS devices (
@@ -423,7 +429,8 @@ function backfillSessionEvents(handle: DatabaseSync): void {
  * v3 → v4：新增 append_requests、会话压缩聚合列；不重写旧表。
  * v4 → v5：新增会话 purged_at 与 session_resets；不重写旧表。
  * v5 → v6：新增 session_events，并从 append_requests 回填。
- * v0 → v6：只接受没有旧表、或已是 v2 形状的库；v1 的 frames/session_frames 直接拒绝。
+ * v6 → v7：新增 flags 表，预留服务端一次性迁移标记。
+ * v0 → v7：只接受没有旧表、或已是 v2 形状的库；v1 的 frames/session_frames 直接拒绝。
  */
 function migrateDatabase(handle: DatabaseSync, dataDir: string, version: number): void {
   if (version > SCHEMA_VERSION) {
@@ -469,7 +476,7 @@ function migrateDatabase(handle: DatabaseSync, dataDir: string, version: number)
     sourceVersion = 2
   }
 
-  if (sourceVersion !== 2 && sourceVersion !== 3 && sourceVersion !== 4 && sourceVersion !== 5) {
+  if (sourceVersion !== 2 && sourceVersion !== 3 && sourceVersion !== 4 && sourceVersion !== 5 && sourceVersion !== 6) {
     throw new Error(`不支持的数据库结构版本 ${sourceVersion}；请使用对应版本的服务端迁移。`)
   }
 

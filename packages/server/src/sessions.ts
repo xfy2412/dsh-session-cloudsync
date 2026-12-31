@@ -715,6 +715,120 @@ export function listV2Batches(
   }
 }
 
+/** 批量 manifest 单次请求最多查询的会话数。 */
+export const MAX_BATCH_MANIFEST_ITEMS = 64
+
+/** 批量 manifest 每项的默认/最大帧引用条数。 */
+export const DEFAULT_BATCH_MANIFEST_LIMIT = 64
+export const MAX_BATCH_MANIFEST_LIMIT = 256
+
+/** 单次批量 manifest 响应最多返回的帧引用总数。 */
+export const MAX_BATCH_MANIFEST_BATCHES = 256
+
+/** 批量 manifest 的单项请求。 */
+export interface BatchManifestRequestItem {
+  readonly sessionId: string
+  readonly from: number
+  readonly limit: number
+  readonly expectedManifestDigest?: string
+}
+
+/** 批量 manifest 的单项结果状态。 */
+export type BatchManifestItemStatus = 'ok' | 'missing' | 'conflict' | 'deferred'
+
+/** 批量 manifest 的单项结果。 */
+export interface BatchManifestItemResult {
+  readonly sessionId: string
+  readonly status: BatchManifestItemStatus
+  readonly from: number
+  readonly limit: number
+  readonly batches: readonly SealedFrameRef[]
+  readonly hasMore: boolean
+  readonly nextFrom: number | null
+  readonly summary?: V2SessionSummary
+  readonly batchCount?: number
+  readonly revision?: number
+  readonly manifestDigest?: string
+  readonly error?: { readonly code: 'conflict'; readonly message: string }
+}
+
+/** 一次批量 manifest 响应的 value。 */
+export interface BatchManifestPage {
+  readonly items: readonly BatchManifestItemResult[]
+  readonly returnedBatches: number
+}
+
+/**
+ * 批量读取多个会话的摘要与批次引用页。
+ *
+ * 每项只返回引用，不返回 blob。单次响应受总帧引用预算限制；
+ * 预算用完后的项返回 `deferred`，客户端应从该项的 `from` 重试。
+ * @param db - 已打开的数据库。
+ * @param items - 已校验的批量请求项。
+ * @returns 按请求顺序排列的逐项结果。
+ */
+export function getBatchManifests(db: ServerDb, items: readonly BatchManifestRequestItem[]): BatchManifestPage {
+  if (items.length === 0) return { items: [], returnedBatches: 0 }
+  const sessionIds = [...new Set(items.map((item) => item.sessionId))]
+  const placeholders = sessionIds.map(() => '?').join(', ')
+  const rows = db.handle
+    .prepare(`SELECT ${V2_SUMMARY_SELECT}, s.manifest_json AS manifest_json
+              FROM sessions s
+              WHERE s.dataset = ? AND s.session_id IN (${placeholders})`)
+    .all(DEFAULT_DATASET, ...sessionIds) as unknown as Array<V2SummaryRow & { readonly manifest_json: string }>
+  const bySessionId = new Map(rows.map((row) => [row.session_id, row]))
+  let remainingBatches = MAX_BATCH_MANIFEST_BATCHES
+  let returnedBatches = 0
+  const results: BatchManifestItemResult[] = []
+
+  for (const item of items) {
+    const row = bySessionId.get(item.sessionId)
+    const base = { sessionId: item.sessionId, from: item.from, limit: item.limit }
+    if (row === undefined) {
+      results.push({ ...base, status: 'missing', batches: [], hasMore: false, nextFrom: null })
+      continue
+    }
+    const summary = mapV2Summary(row)
+    const manifest = JSON.parse(row.manifest_json) as SessionManifest
+    const withSummary = {
+      ...base,
+      summary,
+      batchCount: manifest.frames.length,
+      revision: summary.revision,
+      manifestDigest: summary.manifestDigest,
+    }
+    if (item.expectedManifestDigest !== undefined && item.expectedManifestDigest !== summary.manifestDigest) {
+      results.push({
+        ...withSummary,
+        status: 'conflict',
+        batches: [],
+        hasMore: false,
+        nextFrom: null,
+        error: { code: 'conflict', message: 'manifest 已变化，请重新读取摘要' },
+      })
+      continue
+    }
+    if (remainingBatches <= 0) {
+      results.push({ ...withSummary, status: 'deferred', batches: [], hasMore: true, nextFrom: item.from })
+      continue
+    }
+    const take = Math.min(item.limit, remainingBatches)
+    const batches = manifest.frames.slice(item.from, item.from + take)
+    remainingBatches -= batches.length
+    returnedBatches += batches.length
+    const next = item.from + batches.length
+    const hasMore = next < manifest.frames.length
+    results.push({
+      ...withSummary,
+      status: 'ok',
+      batches,
+      hasMore,
+      nextFrom: hasMore ? next : null,
+    })
+  }
+  return { items: results, returnedBatches }
+}
+
 /**
  * 管理台用的会话行。
  */
@@ -823,4 +937,3 @@ export function sessionCounts(db: ServerDb): { total: number; deleted: number } 
 }
 
 /** cursor 返回的会话摘要已移除：服务端不再提供变更流。 */
-

@@ -40,15 +40,21 @@ import {
   type ServerDb,
 } from './db.ts'
 import {
+  DEFAULT_BATCH_MANIFEST_LIMIT,
+  MAX_BATCH_MANIFEST_BATCHES,
+  MAX_BATCH_MANIFEST_ITEMS,
+  MAX_BATCH_MANIFEST_LIMIT,
   MAX_APPEND_BODY_BYTES,
   adminSessions,
   appendFrames,
   deleteSession,
+  getBatchManifests,
   getManifest,
   getV2SessionSummary,
   listV2Batches,
   listV2Sessions,
   sessionCounts,
+  type BatchManifestRequestItem,
 } from './sessions.ts'
 import { acquireLease, releaseLease, SYNC_RESOURCE, vaultResource } from './leases.ts'
 import { appendVaultRecord, readVaultCursor, readVaultStream, validVaultWriter } from './vault.ts'
@@ -310,6 +316,47 @@ function sessionIdFrom(pathname: string, pattern: RegExp): string {
   return id
 }
 
+/**
+ * 解析批量 manifest 请求体。
+ * @param body - JSON 请求体。
+ * @returns 已校验的逐项请求。
+ * @throws 结构或取值非法时抛出 `bad-request`。
+ */
+function parseBatchManifestItems(body: Record<string, unknown>): BatchManifestRequestItem[] {
+  const rawItems = body.items
+  if (!Array.isArray(rawItems) || rawItems.length < 1 || rawItems.length > MAX_BATCH_MANIFEST_ITEMS) {
+    throw new SyncError('bad-request', `items 必须是 1–${MAX_BATCH_MANIFEST_ITEMS} 个对象`)
+  }
+  return rawItems.map((raw, index): BatchManifestRequestItem => {
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new SyncError('bad-request', `items[${index}] 必须是对象`)
+    }
+    const item = raw as Record<string, unknown>
+    const sessionId = item['sessionId']
+    if (typeof sessionId !== 'string' || !SESSION_ID_PATTERN.test(sessionId)) {
+      throw new SyncError('bad-request', `items[${index}].sessionId 非法`)
+    }
+    const from = item['from'] === undefined ? 0 : item['from']
+    if (!Number.isSafeInteger(from) || (from as number) < 0) {
+      throw new SyncError('bad-request', `items[${index}].from 必须是非负整数`)
+    }
+    const limit = item['limit'] === undefined ? DEFAULT_BATCH_MANIFEST_LIMIT : item['limit']
+    if (!Number.isSafeInteger(limit) || (limit as number) < 1 || (limit as number) > MAX_BATCH_MANIFEST_LIMIT) {
+      throw new SyncError('bad-request', `items[${index}].limit 必须是 1–${MAX_BATCH_MANIFEST_LIMIT} 的整数`)
+    }
+    const expected = item['expectedManifestDigest']
+    if (expected !== undefined && (typeof expected !== 'string' || !/^[0-9a-f]{64}$/u.test(expected))) {
+      throw new SyncError('bad-request', `items[${index}].expectedManifestDigest 必须是 64 位十六进制`)
+    }
+    return {
+      sessionId,
+      from: from as number,
+      limit: limit as number,
+      ...expected === undefined ? {} : { expectedManifestDigest: expected },
+    }
+  })
+}
+
 /** 不透明分页游标的最大长度。 */
 const MAX_CURSOR_LENGTH = 512
 
@@ -455,6 +502,7 @@ function intParam(value: string | null, fallback: number, min: number, max: numb
 
 const SYNC_LEASE_PATH = /^\/v2\/sync\/lease$/u
 const V2_SESSIONS_PATH = /^\/v2\/sessions$/u
+const V2_BATCH_MANIFESTS_PATH = /^\/v2\/sessions\/manifests$/u
 const V2_SUMMARY_PATH = /^\/v2\/sessions\/([^/]+)\/summary$/u
 const V2_BATCHES_PATH = /^\/v2\/sessions\/([^/]+)\/batches$/u
 const V2_MANIFEST_PATH = /^\/v2\/sessions\/([^/]+)\/manifest$/u
@@ -821,11 +869,14 @@ export function createHttpServer(options: ServerOptions): Server {
             apiVersions: [2],
             protocols: [PROTOCOL_VERSION],
             schemaVersion: SERVER_SCHEMA_VERSION,
-            capabilities: ['session-summary', 'conditional-get', 'idempotent-append', 'manifest-digest', 'batches', 'batch-upload', 'batch-download', 'zstd-frame', 'me-device-info', 'me-counts', 'device-rename', 'attachment-index', 'plugin-version-sync'],
+            capabilities: ['session-summary', 'conditional-get', 'idempotent-append', 'manifest-digest', 'batches', 'batch-manifests', 'batch-upload', 'batch-download', 'zstd-frame', 'me-device-info', 'me-counts', 'device-rename', 'attachment-index', 'plugin-version-sync'],
             limits: {
               batchBytes: MAX_BATCH_BODY_BYTES,
               batchBlobs: MAX_BATCH_BLOBS,
               blobBytes: maxBlobBytes,
+              batchManifestItems: MAX_BATCH_MANIFEST_ITEMS,
+              batchManifestBatches: MAX_BATCH_MANIFEST_BATCHES,
+              batchManifestLimit: MAX_BATCH_MANIFEST_LIMIT,
             },
           },
           now: Date.now(),
@@ -851,6 +902,16 @@ export function createHttpServer(options: ServerOptions): Server {
               : encodeCursor({ v: 2, after: page.nextSessionId }),
           },
         })
+      },
+    },
+    {
+      method: 'POST',
+      path: V2_BATCH_MANIFESTS_PATH,
+      handler: async (req, res) => {
+        requireDevice(db, req)
+        const body = await readJson(req)
+        const items = parseBatchManifestItems(body)
+        return json(res, 200, { ok: true, value: getBatchManifests(db, items) })
       },
     },
     {
