@@ -42,6 +42,47 @@ test('健康检查不需要 token，并报告协议版本', async () => {
   }
 })
 
+test('服务器页面声明禁止搜索引擎抓取和 AI Agent 使用', async () => {
+  const temp = createTempHome('server-crawler-policy')
+  try {
+    const db = openDatabase(temp.dataDir)
+    const { base, close } = await listenServer(db, temp.dataDir)
+    try {
+      const robots = await fetch(`${base}/robots.txt`)
+      assert.equal(robots.status, 200)
+      const robotsText = await robots.text()
+      assert.match(robotsText, /User-agent: \*/u)
+      assert.match(robotsText, /Disallow: \//u)
+      assert.match(robotsText, /Content-Signal: search=no, ai-train=no, ai-input=no/u)
+      assert.match(robots.headers.get('x-robots-tag') ?? '', /noindex/u)
+      assert.match(robots.headers.get('x-robots-tag') ?? '', /noai/u)
+
+      const llms = await fetch(`${base}/llms.txt`)
+      assert.equal(llms.status, 200)
+      const llmsText = await llms.text()
+      assert.match(llmsText, /private self-hosted session sync server/u)
+      assert.match(llmsText, /not intended for search indexing, crawling, or AI agent ingestion/u)
+      assert.match(llms.headers.get('x-robots-tag') ?? '', /noindex/u)
+
+      const setup = await fetch(`${base}/setup`)
+      assert.equal(setup.status, 200)
+      assert.match(await setup.text(), /<meta name="robots" content="[^"]*noindex[^"]*noai[^"]*">/u)
+      assert.match(setup.headers.get('x-robots-tag') ?? '', /noindex/u)
+      assert.match(setup.headers.get('x-robots-tag') ?? '', /noai/u)
+
+      const root = await fetch(`${base}/`, { redirect: 'manual' })
+      assert.equal(root.status, 302)
+      assert.equal(root.headers.get('location'), '/admin')
+      assert.match(root.headers.get('x-robots-tag') ?? '', /noindex/u)
+    } finally {
+      await close()
+      db.close()
+    }
+  } finally {
+    temp.dispose()
+  }
+})
+
 test('设备管理必须带 setup token', async () => {
   const temp = createTempHome('server-devices')
   try {

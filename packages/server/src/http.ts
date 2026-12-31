@@ -116,6 +116,31 @@ function readText(url: URL, label: string): string {
 const ADMIN_PAGE = readText(new URL('../web/admin.html', import.meta.url), 'admin.html')
 const SETUP_PAGE = readText(new URL('../web/setup.html', import.meta.url), 'setup.html')
 
+/** 管理台/初始化页禁止索引、抓取和 AI 使用的声明。 */
+const PAGE_ROBOTS_DIRECTIVES = 'noindex, nofollow, noarchive, nosnippet, noimageindex, noai, noimageai'
+
+/** 对外 robots.txt：私有服务不开放爬虫抓取。 */
+const ROBOTS_TXT = [
+  '# dsh-session-cloudsync private self-hosted server',
+  'User-agent: *',
+  'Disallow: /',
+  'Content-Signal: search=no, ai-train=no, ai-input=no',
+  '',
+].join('\n')
+
+/** 给自动化 Agent 的读取声明（/llms.txt）。 */
+const LLMS_TXT = [
+  '# dsh-session-cloudsync',
+  '',
+  'This is a private self-hosted session sync server.',
+  'Admin/setup pages and authenticated APIs are not public content and are not intended for search indexing, crawling, or AI agent ingestion.',
+  '',
+  'User-agent: *',
+  'Disallow: /',
+  'Content-Signal: search=no, ai-train=no, ai-input=no',
+  '',
+].join('\n')
+
 /** {@link createHttpServer} 的选项。 */
 export interface ServerOptions {
   readonly db: ServerDb
@@ -1711,28 +1736,54 @@ export function createHttpServer(options: ServerOptions): Server {
 
   return createServer((req, res) => {
     const path = new URL(req.url ?? '/', 'http://localhost').pathname
+    if (path === '/robots.txt' && req.method === 'GET') {
+      res.writeHead(200, {
+        'content-type': 'text/plain; charset=utf-8',
+        'cache-control': 'public, max-age=3600',
+        'x-robots-tag': PAGE_ROBOTS_DIRECTIVES,
+      })
+      res.end(ROBOTS_TXT)
+      return
+    }
+    if (path === '/llms.txt' && req.method === 'GET') {
+      res.writeHead(200, {
+        'content-type': 'text/plain; charset=utf-8',
+        'cache-control': 'public, max-age=3600',
+        'x-robots-tag': PAGE_ROBOTS_DIRECTIVES,
+      })
+      res.end(LLMS_TXT)
+      return
+    }
     if (path === '/' && req.method === 'GET') {
-      res.writeHead(302, { location: '/admin' })
+      res.writeHead(302, { location: '/admin', 'x-robots-tag': PAGE_ROBOTS_DIRECTIVES })
       res.end()
       return
     }
     if ((path === '/admin' || path === '/admin/') && req.method === 'GET') {
       if (!isAdminInitialized(db)) {
-        res.writeHead(302, { location: '/setup' })
+        res.writeHead(302, { location: '/setup', 'x-robots-tag': PAGE_ROBOTS_DIRECTIVES })
         res.end()
         return
       }
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-robots-tag': PAGE_ROBOTS_DIRECTIVES,
+      })
       res.end(ADMIN_PAGE)
       return
     }
     if ((path === '/setup' || path === '/setup/') && req.method === 'GET') {
       if (isAdminInitialized(db)) {
-        res.writeHead(302, { location: '/admin' })
+        res.writeHead(302, { location: '/admin', 'x-robots-tag': PAGE_ROBOTS_DIRECTIVES })
         res.end()
         return
       }
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-robots-tag': PAGE_ROBOTS_DIRECTIVES,
+      })
       res.end(SETUP_PAGE)
       return
     }
