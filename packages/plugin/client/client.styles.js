@@ -298,6 +298,8 @@ window.__ModuleLoader__.load({
           '.dssync-collapse-in{min-height:0;overflow:hidden;opacity:0;transform:translateY(-4px);transition:opacity .18s,transform .26s}',
           '.dssync-bubble.open .dssync-collapse-in{opacity:1;transform:none}',
           '.dssync-panel{display:flex;flex-direction:column;gap:7px;padding:0 10px 10px;max-height:260px;overflow-y:auto;overflow-x:hidden}',
+          '.dssync-panel-option{display:flex;align-items:center;gap:6px;flex:0 0 auto;padding:2px 2px 0;color:var(--dssync-muted);font-size:11px;cursor:pointer;user-select:none}',
+          '.dssync-panel-option input{margin:0}',
           '.dssync-task-anim{flex:0 0 auto;max-height:40px;overflow:hidden}',
           '.dssync-task-anim.enter{animation:dssync-task-in .22s cubic-bezier(.2,.8,.2,1) both}',
           '.dssync-task-anim.exit{animation:dssync-task-out .2s cubic-bezier(.4,0,.6,1) both;pointer-events:none}',

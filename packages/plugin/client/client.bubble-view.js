@@ -175,6 +175,7 @@ window.__ModuleLoader__.load({
             message: condition.message || '',
             stage: stage,
             severity: severity,
+            nonBlocking: kind === 'cwd' || kind === 'local-only',
             createdAt: life.createdAt,
             formatVersion: life.formatVersion,
           }
@@ -189,10 +190,11 @@ window.__ModuleLoader__.load({
           var opts = options || {}
           var status = opts.status || null
           var setup = opts.setup || null
+          var showNonBlocking = opts.showNonBlocking === true
           var titleOf = opts.titleOf
           var nowDate = opts.now instanceof Date ? opts.now : (typeof opts.now === 'number' ? new Date(opts.now) : new Date())
           var tasks = status && status.run && Array.isArray(status.run.tasks) ? status.run.tasks : []
-          var rows = tasks.map(function (task) {
+          var taskRows = tasks.map(function (task) {
             var sessionId = String(task.sessionId || '')
             var direction = task.direction === 'pull' ? 'pull' : 'push'
             var visual = visualStageOf(task, direction)
@@ -237,26 +239,71 @@ window.__ModuleLoader__.load({
             if (sessionId !== '' && !sessionById.has(sessionId)) sessionById.set(sessionId, session)
           })
           var issues = []
+          var allIssues = []
           var issueBySession = new Map()
-          rows.forEach(function (row) {
+          taskRows.forEach(function (row) {
             var task = taskBySession.get(row.sessionId) || null
             var issue = issueFromState(sessionById.get(row.sessionId) || null, task, titleOf)
             row.issue = issue
             row.hasIssue = row.issue !== null
             if (issue !== null && !issueBySession.has(row.sessionId)) {
-              issues.push(issue)
+              allIssues.push(issue)
               issueBySession.set(row.sessionId, issue)
             }
           })
-          var total = rows.length
-          var done = rows.filter(function (row) { return row.stage === 'done' }).length
-          var runningRows = rows.filter(function (row) { return row.running })
+          var blockingPersistentRows = []
+          var nonBlockingPersistentRows = []
+          sessions.forEach(function (session) {
+            var sessionId = String(session && session.sessionId ? session.sessionId : '')
+            if (sessionId === '' || taskBySession.has(sessionId) || issueBySession.has(sessionId)) return
+            var issue = issueFromState(session, null, titleOf)
+            if (issue === null) return
+            allIssues.push(issue)
+            issueBySession.set(sessionId, issue)
+            var persistentRow = {
+              sessionId: sessionId,
+              title: issue.title,
+              direction: 'pull',
+              stage: issue.stage,
+              state: issue.severity === 'failed' ? 'failed' : 'deferred',
+              stageText: issue.kind === 'cwd' ? '等待 cwd 处理' : issue.conditionTitle,
+              detail: '',
+              progress: 0,
+              percent: null,
+              countText: '',
+              arrow: issue.severity === 'failed' ? '!' : '◌',
+              error: issue.message,
+              running: false,
+              waiting: true,
+              transfer: false,
+              kind: issue.kind,
+              outcome: null,
+              relation: null,
+              issue: issue,
+              hasIssue: true,
+              persistent: true,
+              nonBlocking: issue.nonBlocking === true,
+            }
+            if (issue.nonBlocking) nonBlockingPersistentRows.push(persistentRow)
+            else blockingPersistentRows.push(persistentRow)
+          })
+          var blockingIssues = allIssues.filter(function (issue) { return issue.nonBlocking !== true })
+          var nonBlockingIssues = allIssues.filter(function (issue) { return issue.nonBlocking === true })
+          issues = blockingIssues.concat(showNonBlocking ? nonBlockingIssues : [])
+          var nonBlockingCount = nonBlockingIssues.length
+          var rows = taskRows.concat(
+            blockingPersistentRows,
+            showNonBlocking ? nonBlockingPersistentRows : [],
+          )
+          var total = taskRows.length
+          var done = taskRows.filter(function (row) { return row.stage === 'done' }).length
+          var runningRows = taskRows.filter(function (row) { return row.running })
           var runningCount = runningRows.length
-          var queuedCount = rows.filter(function (row) { return row.stage === 'queued' }).length
-          var waitingCount = rows.filter(function (row) { return row.waiting }).length
-          var failedCount = rows.filter(function (row) { return row.state === 'failed' }).length
-          var blockedCount = rows.filter(function (row) { return row.state === 'blocked' }).length
-          var deferredCount = rows.filter(function (row) { return row.state === 'deferred' }).length
+          var queuedCount = taskRows.filter(function (row) { return row.stage === 'queued' }).length
+          var waitingCount = taskRows.filter(function (row) { return row.waiting }).length
+          var failedCount = taskRows.filter(function (row) { return row.state === 'failed' }).length
+          var blockedCount = taskRows.filter(function (row) { return row.state === 'blocked' }).length
+          var deferredCount = taskRows.filter(function (row) { return row.state === 'deferred' }).length
           var failedIssues = issues.filter(function (issue) { return issue.severity === 'failed' }).length
           var attentionIssues = issues.length - failedIssues
           var lease = status && status.deviceLease
@@ -327,6 +374,7 @@ window.__ModuleLoader__.load({
             subtitle: subtitle,
             footerText: footerText,
             rows: rows,
+            nonBlockingCount: nonBlockingCount,
             issues: issues,
             issueCount: issues.length,
             lastError: roundError,
@@ -365,7 +413,7 @@ window.__ModuleLoader__.load({
             phase: phase || null,
             overallShow: overallShow,
             overallPercent: overallPercent,
-            empty: total === 0,
+            empty: rows.length === 0,
             leaseBlocked: leaseBlocked,
             leaseText: leaseText,
             activeSessionId: activeRow ? activeRow.sessionId : (scan && scan.currentSessionId ? String(scan.currentSessionId) : null),

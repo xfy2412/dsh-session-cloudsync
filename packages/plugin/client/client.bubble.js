@@ -216,12 +216,19 @@ window.__ModuleLoader__.load({
           var state = useModel(model)
           var setup = state.setup
           var status = state.status
+          var showNonBlockingState = useState(false)
+          var showNonBlocking = showNonBlockingState[0]
+          var setShowNonBlocking = showNonBlockingState[1]
           var view = deriveBubbleView({
             status: status,
             setup: setup,
             titleOf: props.titleOf,
             now: new Date(),
+            showNonBlocking: showNonBlocking,
           })
+          useEffect(function () {
+            if (view.nonBlockingCount === 0 && showNonBlocking) setShowNonBlocking(false)
+          }, [view.nonBlockingCount, showNonBlocking])
 
           var visibleState = useState(false)
           var visible = visibleState[0]
@@ -555,14 +562,26 @@ window.__ModuleLoader__.load({
                 ref: panelRef,
                 onWheel: pauseFollowOnUserScroll,
                 onTouchMove: pauseFollowOnUserScroll,
-              }, h(AnimatedTaskRows, {
-                tasks: view.rows,
-                scan: view.scan,
-                renderRow: renderTaskRow,
-                empty: view.rows.length === 0
-                  ? h('div', { className: 'dssync-note dssync-idle' }, syncIdleLine(new Date(), idleTick, status ? status.lastSuccess : null))
-                  : undefined,
-              })),
+              },
+                view.nonBlockingCount > 0
+                  ? h('label', {
+                    className: 'dssync-panel-option',
+                    title: '包括仅本地继续、等待 cwd 处理等会话；不影响同步完成状态',
+                  },
+                    h('input', {
+                      type: 'checkbox', checked: showNonBlocking,
+                      onChange: function (event) { setShowNonBlocking(event.target.checked) },
+                    }),
+                    '查看非阻塞性待处理会话')
+                  : null,
+                h(AnimatedTaskRows, {
+                  tasks: view.rows,
+                  scan: view.scan,
+                  renderRow: renderTaskRow,
+                  empty: view.rows.length === 0
+                    ? h('div', { className: 'dssync-note dssync-idle' }, syncIdleLine(new Date(), idleTick, status ? status.lastSuccess : null))
+                    : undefined,
+                })),
               view.lastError ? h('div', {
                 className: 'dssync-round-error',
                 title: view.lastError.message || view.lastError.title,

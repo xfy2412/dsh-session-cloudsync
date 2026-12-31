@@ -230,7 +230,7 @@ test('错误处理项从新 relation/execution/resolution 状态生成分叉条�
   assert.equal(view.rows[0].issue.kind, 'diverged')
 })
 
-test('仅本地继续与 cwd 处理项挂到对应任务行，行内不再携带操作列表', () => {
+test('local-only 与 cwd 都归入非阻塞待处理，默认隐藏但任务行仍可打开详情', () => {
   const localOnly = {
     sessionId: 'session-l',
     relation: 'plan.history-diverged',
@@ -261,21 +261,192 @@ test('仅本地继续与 cwd 处理项挂到对应任务行，行内不再携带
     now: 1000,
   })
   assert.equal(view.rows.length, 2)
-  assert.equal(view.issues.length, 2)
-  const bySession = Object.fromEntries(view.issues.map((issue) => [issue.sessionId, issue]))
-  assert.equal(bySession['session-l'].kind, 'local-only')
-  assert.equal(bySession['session-l'].conditionTitle, '仅本地继续')
-  assert.equal(bySession['session-l'].stage, 'waiting-local')
-  assert.equal(bySession['session-l'].actions, undefined)
-  assert.equal(bySession['session-l'].createdAt, 21)
-  assert.equal(bySession['session-cwd'].kind, 'cwd')
-  assert.equal(bySession['session-cwd'].conditionTitle, 'cwd 在工作区外')
-  assert.equal(bySession['session-cwd'].stage, 'waiting-cwd')
-  assert.equal(bySession['session-cwd'].actions, undefined)
-  assert.equal(view.title, '需要处理')
-  assert.equal(view.subtitle, '已完成 1/2 · 2 个会话待处理')
-  assert.equal(view.footerText, '2 个待处理')
+  const rows = Object.fromEntries(view.rows.map((row) => [row.sessionId, row]))
+  assert.equal(rows['session-l'].hasIssue, true)
+  assert.equal(rows['session-l'].issue.kind, 'local-only')
+  assert.equal(rows['session-l'].issue.conditionTitle, '仅本地继续')
+  assert.equal(rows['session-l'].issue.stage, 'waiting-local')
+  assert.equal(rows['session-l'].issue.nonBlocking, true)
+  assert.equal(rows['session-cwd'].hasIssue, true)
+  assert.equal(rows['session-cwd'].issue.kind, 'cwd')
+  assert.equal(rows['session-cwd'].issue.conditionTitle, 'cwd 在工作区外')
+  assert.equal(rows['session-cwd'].issue.stage, 'waiting-cwd')
+  assert.equal(rows['session-cwd'].issue.nonBlocking, true)
+  assert.equal(view.issues.length, 0)
+  assert.equal(view.nonBlockingCount, 2)
+  assert.equal(view.title, '等待处理')
+  assert.equal(view.subtitle, '已完成 1/2 · 1 个等待')
+  assert.equal(view.footerText, '1 个等待')
   assert.equal(view.failed, false)
+
+  const expanded = deriveBubbleView({
+    status: {
+      running: false,
+      sessions: [localOnly, cwd],
+      run: { id: 10, state: 'finished', tasks: [
+        task({ sessionId: 'session-l', direction: 'pull', state: 'deferred', kind: 'diverged', error: '已忽略分叉' }),
+        task({ sessionId: 'session-cwd', direction: 'pull', state: 'done', stage: 'done', progress: 1 }),
+      ] },
+    },
+    setup: { configured: true },
+    titleOf: (id) => titles[id] || id,
+    now: 1000,
+    showNonBlocking: true,
+  })
+  assert.equal(expanded.issues.length, 2)
+  assert.equal(expanded.issues[0].sessionId, 'session-l')
+  assert.equal(expanded.issues[0].kind, 'local-only')
+  assert.equal(expanded.issues[1].sessionId, 'session-cwd')
+  assert.equal(expanded.issues[1].kind, 'cwd')
+  assert.equal(expanded.title, '需要处理')
+  assert.equal(expanded.subtitle, '已完成 1/2 · 2 个会话待处理')
+  assert.equal(expanded.footerText, '2 个待处理')
+})
+
+test('任务结束后 cwdPending 只有勾选查看非阻塞性待处理会话才显示，且不计入任务进度', () => {
+  const session = {
+    sessionId: 'session-cwd',
+    relation: 'plan.in-sync',
+    resolution: null,
+    execution: { phase: 'exec.idle', totalEvents: 0, doneEvents: 0 },
+    cwdPending: true,
+  }
+  const view = deriveBubbleView({
+    status: {
+      running: false,
+      sessions: [session],
+      run: { id: 11, state: 'finished', tasks: [] },
+    },
+    setup: { configured: true },
+    titleOf: (id) => titles[id] || id,
+    now: 1000,
+  })
+  assert.equal(view.rows.length, 0)
+  assert.equal(view.issues.length, 0)
+  assert.equal(view.nonBlockingCount, 1)
+  assert.equal(view.total, 0)
+  assert.equal(view.done, 0)
+  assert.equal(view.empty, true)
+  assert.equal(view.title, '同步完成')
+  assert.equal(view.subtitle, '没有待同步任务')
+  assert.equal(view.footerText, '没有待同步任务')
+
+  const expanded = deriveBubbleView({
+    status: {
+      running: false,
+      sessions: [session],
+      run: { id: 11, state: 'finished', tasks: [] },
+    },
+    setup: { configured: true },
+    titleOf: (id) => titles[id] || id,
+    now: 1000,
+    showNonBlocking: true,
+  })
+  assert.equal(expanded.rows.length, 1)
+  const row = expanded.rows[0]
+  assert.equal(row.sessionId, 'session-cwd')
+  assert.equal(row.persistent, true)
+  assert.equal(row.hasIssue, true)
+  assert.equal(row.stage, 'waiting-cwd')
+  assert.equal(row.stageText, '等待 cwd 处理')
+  assert.equal(row.arrow, '◌')
+  assert.equal(row.issue.kind, 'cwd')
+  assert.equal(row.issue.conditionTitle, 'cwd 在工作区外')
+  assert.equal(expanded.issues.length, 1)
+  assert.equal(expanded.nonBlockingCount, 1)
+  assert.equal(expanded.total, 0)
+  assert.equal(expanded.done, 0)
+  assert.equal(expanded.empty, false)
+  assert.equal(expanded.title, '需要处理')
+  assert.equal(expanded.subtitle, '1 个会话待处理')
+  assert.equal(expanded.footerText, '1 个待处理')
+  assert.equal(expanded.overallShow, false)
+})
+
+test('任务结束后的 local-only 也已决策但归入非阻塞待处理，勾选后才显示为仅本地继续', () => {
+  const session = {
+    sessionId: 'session-l',
+    relation: 'plan.history-diverged',
+    resolution: 'resolution.local-only',
+    lifecycle: { createdAt: 21, formatVersion: 4 },
+    execution: { phase: 'exec.idle', outcome: 'exec.blocked', error: { kind: 'diverged', message: '已忽略分叉' } },
+    cwdPending: false,
+  }
+  const view = deriveBubbleView({
+    status: {
+      running: false,
+      sessions: [session],
+      run: { id: 12, state: 'finished', tasks: [] },
+    },
+    setup: { configured: true },
+    titleOf: (id) => titles[id] || id,
+    now: 1000,
+  })
+  assert.equal(view.rows.length, 0)
+  assert.equal(view.issues.length, 0)
+  assert.equal(view.nonBlockingCount, 1)
+
+  const expanded = deriveBubbleView({
+    status: {
+      running: false,
+      sessions: [session],
+      run: { id: 12, state: 'finished', tasks: [] },
+    },
+    setup: { configured: true },
+    titleOf: (id) => titles[id] || id,
+    now: 1000,
+    showNonBlocking: true,
+  })
+  assert.equal(expanded.rows.length, 1)
+  const row = expanded.rows[0]
+  assert.equal(row.persistent, true)
+  assert.equal(row.nonBlocking, true)
+  assert.equal(row.hasIssue, true)
+  assert.equal(row.stage, 'waiting-local')
+  assert.equal(row.stageText, '仅本地继续')
+  assert.equal(row.issue.kind, 'local-only')
+  assert.equal(expanded.issues.length, 1)
+  assert.equal(expanded.title, '需要处理')
+  assert.equal(expanded.subtitle, '1 个会话待处理')
+  assert.equal(expanded.footerText, '1 个待处理')
+})
+
+test('未映射和历史分叉是阻塞性持久行，始终显示且不以非阻塞选项隐藏', () => {
+  const unmapped = {
+    sessionId: 'session-u',
+    relation: 'plan.workspace-unmapped',
+    resolution: null,
+    execution: { phase: 'exec.idle' },
+    cwdPending: false,
+  }
+  const diverged = {
+    sessionId: 'session-d',
+    relation: 'plan.history-diverged',
+    resolution: null,
+    execution: { phase: 'exec.finished', outcome: 'exec.blocked', error: { kind: 'diverged', message: '共享前缀不一致' } },
+    cwdPending: false,
+  }
+  const view = deriveBubbleView({
+    status: {
+      running: false,
+      sessions: [unmapped, diverged],
+      run: { id: 12, state: 'finished', tasks: [] },
+    },
+    setup: { configured: true },
+    titleOf: (id) => titles[id] || id,
+    now: 1000,
+  })
+  assert.equal(view.rows.length, 2)
+  assert.equal(view.rows.every((row) => row.persistent === true), true)
+  assert.equal(view.nonBlockingCount, 0)
+  assert.equal(view.issues.length, 2)
+  assert.equal([...view.issues].map((issue) => issue.kind).sort().join(','), 'diverged,unmapped')
+  assert.equal(view.issues.every((issue) => issue.nonBlocking === false), true)
+  const byId = Object.fromEntries(view.rows.map((row) => [row.sessionId, row]))
+  assert.equal(byId['session-u'].stageText, '工作区未映射')
+  assert.equal(byId['session-d'].stageText, '历史分叉')
+  assert.equal(view.title, '同步失败')
+  assert.equal(view.footerText, '1 个失败 · 1 个待处理')
 })
 
 test('普通错误按错误分类生成标题，写占用不显示为失败', () => {

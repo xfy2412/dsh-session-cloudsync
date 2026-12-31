@@ -603,6 +603,38 @@ window.__ModuleLoader__.load({
               model.toast(errorText(errorValue), true)
             })
           }
+          function fixCwd() {
+            if (busy) return
+            setBusy(true)
+            model.correctCwd(target, 'fix').then(function (result) {
+              setBusy(false)
+              if (!result || result.ok !== true) {
+                model.toast((result && result.message) || '修正 cwd 失败', true)
+                return
+              }
+              model.toast(result.status === 'already-portable' ? '会话 cwd 已在工作区内' : '已修正 cwd 并推送')
+              model.closeDetail()
+            }, function (errorValue) {
+              setBusy(false)
+              model.toast(errorText(errorValue), true)
+            })
+          }
+          function keepCwd() {
+            if (busy) return
+            setBusy(true)
+            model.correctCwd(target, 'skip').then(function (result) {
+              setBusy(false)
+              if (!result || result.ok !== true) {
+                model.toast((result && result.message) || '保留原 cwd 失败', true)
+                return
+              }
+              model.toast('已保留原 cwd')
+              model.closeDetail()
+            }, function (errorValue) {
+              setBusy(false)
+              model.toast(errorText(errorValue), true)
+            })
+          }
           function copyDiagnostic() {
             writeClipboard(diagnostic).then(function () {
               model.toast(effectiveMode === 'diagnosis' ? '诊断已复制' : '详情已复制')
@@ -735,6 +767,20 @@ window.__ModuleLoader__.load({
                     disabled: busy || blocked === null || blocked.createdAt === undefined || blocked.formatVersion === undefined,
                     onClick: onlyLocal,
                   }, '仅本地继续')
+                  : null,
+                condition !== null && condition.kind === 'cwd'
+                  ? h('button', {
+                    className: 'dssync-pill primary', type: 'button', disabled: busy,
+                    title: '追加一条本地 cwd 修正事件并推送到服务器',
+                    onClick: fixCwd,
+                  }, '修正 cwd')
+                  : null,
+                condition !== null && condition.kind === 'cwd'
+                  ? h('button', {
+                    className: 'dssync-pill', type: 'button', disabled: busy,
+                    title: '保留原 cwd，不再把工作区外路径当作待处理',
+                    onClick: keepCwd,
+                  }, '仍然导入')
                   : null,
                 localOnly
                   ? h('button', { className: 'dssync-pill', type: 'button', disabled: busy, onClick: restoreSync }, '恢复同步')
